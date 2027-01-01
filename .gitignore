@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+web/dist/
+dados/
+*.db
+*.db-*
+.env
+*.key
+sbom/
+.tmp_testes/
+.tmp_*
+entrada/
