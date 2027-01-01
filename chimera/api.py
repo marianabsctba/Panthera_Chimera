@@ -130,6 +130,16 @@ class Decidir(M):
     aprovar: bool
 
 
+class Campanha(M):
+    acoes: list[Literal["http.reflexo", "rede.portas"]]
+    minutos: int = 60
+    limite: int = 50
+
+
+class Autonomo(M):
+    campanha: str | None = None
+
+
 class Estado(M):
     estado: Literal["hipotese", "suspeita", "validado", "falso_positivo", "corrigido"]
     justificativa: Longo
@@ -482,6 +492,20 @@ def criar_app(cfg: Config | None = None, nucleo: Nucleo | None = None, trabalhad
         n.guardian.decidir_aprovacao(aid, pid, d.aprovar, u)
         return {"ok": True}
 
+    @app.get("/api/projetos/{pid}/campanhas")
+    def campanhas(pid: str, u: Annotated[dict, PLer]):
+        return [{**c, "acoes": json.loads(c["acoes"])} for c in b.todos(
+            "SELECT * FROM campanhas WHERE projeto=? ORDER BY criado DESC LIMIT 100", pid)]
+
+    @app.post("/api/projetos/{pid}/campanhas")
+    def criar_campanha(pid: str, d: Campanha, u: Annotated[dict, no_projeto("aprovar")]):
+        return {"id": n.guardian.criar_campanha(pid, d.acoes, d.minutos, d.limite, u)}
+
+    @app.post("/api/projetos/{pid}/campanhas/{cid}/revogar")
+    def revogar_campanha(pid: str, cid: str, u: Annotated[dict, no_projeto("aprovar")]):
+        n.guardian.revogar_campanha(pid, cid, u)
+        return {"ok": True}
+
     @app.get("/api/projetos/{pid}/decisoes")
     def decisoes(pid: str, u: Annotated[dict, PLer]):
         return b.todos("SELECT * FROM decisoes WHERE projeto=? ORDER BY criado DESC LIMIT 300", pid)
@@ -615,10 +639,11 @@ def criar_app(cfg: Config | None = None, nucleo: Nucleo | None = None, trabalhad
         return {"tarefa": n.fila.enfileirar(pid, "planner", {"revisao": rev})}
 
     @app.post("/api/projetos/{pid}/autonomo")
-    def autonomo(pid: str, u: Annotated[dict, no_projeto("executar")]):
+    def autonomo(pid: str, d: Autonomo, u: Annotated[dict, no_projeto("executar")]):
         """Planeja e executa observações web permitidas sobre serviços já descobertos."""
         rev = b.valor("SELECT count(*)||':'||coalesce(max(atualizado),'') FROM nos WHERE projeto=?", pid) + ":" + str(b.valor("SELECT count(*) FROM escopo WHERE projeto=?", pid))
-        return {"tarefa": n.fila.enfileirar(pid, "planner", {"revisao": rev, "autonomo": True, "usuario": u["login"]})}
+        return {"tarefa": n.fila.enfileirar(pid, "planner", {"revisao": rev, "autonomo": True, "usuario": u["login"],
+                                                       **({"campanha": d.campanha} if d.campanha else {})})}
 
     @app.get("/api/projetos/{pid}/relatorios")
     def relatorios(pid: str, u: Annotated[dict, PLer]):

@@ -67,14 +67,14 @@ class Nucleo:
         return {"evidencia": ev["id"], "repetida": ev["repetida"], "tarefa": t}
 
     def verificar(self, projeto: str, acao: str, parametros: dict, ator: str, aprovacao: str | None = None, achado: str | None = None,
-                 autonomo: bool = False) -> dict:
+                 autonomo: bool = False, campanha: str | None = None) -> dict:
         p = verificacoes.validar(acao, parametros)
-        self.guardian.consumir(projeto, acao, p, aprovacao, ator)
+        self.guardian.consumir(projeto, acao, p, campanha or aprovacao, ator)
         r = verificacoes.VERIFICACOES[acao][0](self.guardian, projeto, p, ator)
         r.update(executado=agora(), acao=acao, parametros=p)
         ev = self.cofre.guardar(projeto, js(r).encode(), f"{acao}.json", "chimera", "verificacao", ator,
                                 {"ferramenta": "chimera", "acao": acao, "parametros": p, "achado": achado,
-                                 "autonomo": autonomo, "operador": ator if autonomo else None})
+                                 "autonomo": autonomo, "operador": ator if autonomo else None, "campanha": campanha})
         self.fila.enfileirar(projeto, "evidence", {"evidencia": ev["id"]})
         return {"evidencia": ev["id"], "achados": len(r["achados"]), "ativos": len(r["ativos"])}
 

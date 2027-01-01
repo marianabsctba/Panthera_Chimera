@@ -118,9 +118,9 @@ class Contexto:
     def por_regra(self):
         self._s.governor.evitada(self.projeto, self.contrato.nome, self.tarefa["id"])
 
-    def verificar(self, acao, parametros, ator):
+    def verificar(self, acao, parametros, ator, campanha=None):
         self._exigir("verificar")
-        return self._s.verificar(self.projeto, acao, parametros, ator, autonomo=True)
+        return self._s.verificar(self.projeto, acao, parametros, ator, autonomo=True, campanha=campanha)
 
 
 class Agente:
@@ -222,7 +222,8 @@ def _asset(ctx, e):
     eventos = [("analysis", e)]
     meta = json.loads(ev["meta"])
     if meta.get("autonomo") and meta.get("operador"):
-        eventos.append(("planner", {"revisao": ev["id"], "autonomo": True, "usuario": meta["operador"]}))
+        eventos.append(("planner", {"revisao": ev["id"], "autonomo": True, "usuario": meta["operador"],
+                                    **({"campanha": meta["campanha"]} if meta.get("campanha") else {})}))
     return {"ativos": n, "fora_do_escopo": fora}, eventos
 
 
@@ -454,10 +455,12 @@ PLANO_IA = obj(hipoteses=lista(obj(ativo={"type": "string", "maxLength": 200}, h
 
 
 PLANEJAR = {"type": "object", "properties": {"revisao": {"type": "string", "maxLength": 64},
-            "autonomo": {"type": "boolean"}, "usuario": {"type": "string", "maxLength": 100}},
+            "autonomo": {"type": "boolean"}, "usuario": {"type": "string", "maxLength": 100},
+            "campanha": ID},
             "required": ["revisao"], "additionalProperties": False}
-SONDA = obj(acao={"enum": ["http.observar"]}, parametros=obj(url={"type": "string", "maxLength": 2000}),
-            usuario={"type": "string", "maxLength": 100})
+SONDA = {"type": "object", "properties": {"acao": {"enum": ["http.observar", "http.reflexo", "rede.portas"]},
+         "parametros": {"type": "object"}, "usuario": {"type": "string", "maxLength": 100}, "campanha": ID},
+         "required": ["acao", "parametros", "usuario"], "additionalProperties": False}
 
 
 @agente("planner", "Mede a cobertura por ativo e propõe os próximos testes.", {"ler", "ia"}, {"sonda"}, PLANEJAR,
@@ -512,6 +515,30 @@ def _planner(ctx, pedido):
             eventos.append(("sonda", {"acao": "http.observar", "parametros": {"url": url}, "usuario": pedido["usuario"]}))
             if len(eventos) >= 40:
                 break
+        campanha = pedido.get("campanha")
+        c = b.um("SELECT acoes FROM campanhas WHERE id=? AND projeto=? AND situacao='ativa' AND expira>? AND usadas<limite",
+                 campanha or "", p, time.time())
+        permitidas = set(json.loads(c["acoes"])) if c else set()
+        if "rede.portas" in permitidas:
+            for r in b.todos("SELECT valor FROM escopo WHERE projeto=? AND efeito='incluir' AND tipo='host' ORDER BY valor LIMIT 20", p):
+                portas = [str(n) for n in (21, 22, 80, 443, 8080, 8443) if ctx.guardian.no_escopo(p, r["valor"], n)]
+                if portas:
+                    eventos.append(("sonda", {"acao": "rede.portas", "parametros": {"host": r["valor"], "portas": ",".join(portas)},
+                                               "usuario": pedido["usuario"], "campanha": campanha}))
+                if len(eventos) >= 60:
+                    break
+        if "http.reflexo" in permitidas:
+            from urllib.parse import parse_qsl, urlsplit
+            for r in b.todos("SELECT chave FROM nos WHERE projeto=? AND tipo IN('aplicacao','api') ORDER BY atualizado DESC LIMIT 40", p):
+                url = r["chave"]
+                u = urlsplit(url)
+                if u.scheme not in ("http", "https") or not u.hostname:
+                    continue
+                for nome, _ in parse_qsl(u.query, keep_blank_values=True)[:2]:
+                    eventos.append(("sonda", {"acao": "http.reflexo", "parametros": {"url": url, "parametro": nome},
+                                               "usuario": pedido["usuario"], "campanha": campanha}))
+                if len(eventos) >= 80:
+                    break
     return {"passos": passos[:200], "hipoteses": hip, "cobertura": {"servicos": len(conhecidos), "cobertos": cobertos}, "ia": resp is not None}, eventos
 
 
@@ -520,7 +547,7 @@ def _planner(ctx, pedido):
         "A observação foi registrada no cofre; o Guardian conferiu cada conexão.", limite_s=90)
 def _sonda(ctx, entrada):
     ctx.conferir()
-    resultado = ctx.verificar(entrada["acao"], entrada["parametros"], entrada["usuario"])
+    resultado = ctx.verificar(entrada["acao"], entrada["parametros"], entrada["usuario"], entrada.get("campanha"))
     return {"evidencia": resultado["evidencia"], "achados": resultado["achados"], "ativos": resultado["ativos"]}, []
 
 

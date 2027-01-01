@@ -35,6 +35,10 @@ CREATE TABLE aprovacoes(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES pr
   impressao TEXT NOT NULL, justificativa TEXT NOT NULL, situacao TEXT NOT NULL DEFAULT 'pendente'
   CHECK(situacao IN('pendente','aprovada','negada','usada')), pedido_por TEXT NOT NULL, decidido_por TEXT, expira REAL,
   criado TEXT NOT NULL, decidido TEXT);
+CREATE TABLE campanhas(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES projetos(id), acoes TEXT NOT NULL,
+  limite INTEGER NOT NULL, usadas INTEGER NOT NULL DEFAULT 0, expira REAL NOT NULL,
+  situacao TEXT NOT NULL DEFAULT 'ativa' CHECK(situacao IN('ativa','revogada')),
+  criada_por TEXT NOT NULL, criado TEXT NOT NULL);
 CREATE TABLE auditoria(n INTEGER PRIMARY KEY AUTOINCREMENT, projeto TEXT, ator TEXT NOT NULL, evento TEXT NOT NULL,
   detalhe TEXT NOT NULL, criado TEXT NOT NULL, anterior TEXT NOT NULL, hash TEXT NOT NULL);
 CREATE INDEX auditoria_projeto ON auditoria(projeto,n);
@@ -92,7 +96,7 @@ CREATE TABLE tokens_saida(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES 
   aprovacao TEXT NOT NULL REFERENCES aprovacoes(id), expira REAL NOT NULL);
 CREATE TABLE ajustes(chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
 """
-VERSAO = 1
+VERSAO = 2
 
 
 def agora() -> str:
@@ -116,6 +120,9 @@ class Banco:
             if versao == 0:
                 for comando in _comandos(ESQUEMA):
                     c.execute(comando)
+                c.execute(f"PRAGMA user_version={VERSAO}")
+            elif versao == 1:
+                c.execute("CREATE TABLE campanhas(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES projetos(id), acoes TEXT NOT NULL, limite INTEGER NOT NULL, usadas INTEGER NOT NULL DEFAULT 0, expira REAL NOT NULL, situacao TEXT NOT NULL DEFAULT 'ativa' CHECK(situacao IN('ativa','revogada')), criada_por TEXT NOT NULL, criado TEXT NOT NULL)")
                 c.execute(f"PRAGMA user_version={VERSAO}")
             elif versao != VERSAO:
                 raise RuntimeError(f"Banco na versão {versao}, programa espera {VERSAO}.")

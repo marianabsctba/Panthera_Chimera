@@ -68,6 +68,17 @@ def test_isolamento_entre_projetos(app, adm, pid):
     assert p("GET", f"/eficiencia?projeto={pid}").json()["por_agente"] == []
 
 
+def test_campanha_criada_uma_vez_e_usada_pelo_autonomo(app, adm, pid):
+    r = adm("POST", f"/projetos/{pid}/campanhas", {"acoes": ["rede.portas", "http.reflexo"], "minutos": 30, "limite": 10})
+    assert r.status_code == 200
+    cid = r.json()["id"]
+    assert adm("GET", f"/projetos/{pid}/campanhas").json()[0]["id"] == cid
+    r = adm("POST", f"/projetos/{pid}/autonomo", {"campanha": cid})
+    assert r.status_code == 200 and r.json()["tarefa"]
+    assert adm("POST", f"/projetos/{pid}/campanhas/{cid}/revogar").status_code == 200
+    assert adm("GET", f"/projetos/{pid}/campanhas").json()[0]["situacao"] == "revogada"
+
+
 def test_papeis_e_csrf(app, adm, pid):
     uid, p = novo(adm, app, "bia", "pentester")
     assert adm("POST", f"/projetos/{pid}/membros/{uid}", {"dentro": True}).status_code == 200

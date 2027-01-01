@@ -131,6 +131,7 @@ class Guardian:
             if ligado:
                 self.banco.exec("DELETE FROM tokens_saida WHERE ? IS NULL OR projeto=?", projeto, projeto)
                 self.banco.exec("UPDATE aprovacoes SET situacao='negada' WHERE situacao IN('pendente','aprovada') AND (? IS NULL OR projeto=?)", projeto, projeto)
+                self.banco.exec("UPDATE campanhas SET situacao='revogada' WHERE situacao='ativa' AND (? IS NULL OR projeto=?)", projeto, projeto)
             self.auditoria.registrar(ator, "parada.ligada" if ligado else "parada.desligada", {}, projeto)
 
     # Escopo
@@ -255,7 +256,7 @@ class Guardian:
             self.auditoria.registrar(usuario["login"], "aprovacao.aprovada" if aprovar else "aprovacao.negada", {"id": aprovacao}, projeto)
 
     def consumir(self, projeto: str, acao: str, parametros: dict, aprovacao: str | None, ator: str):
-        """Ação intrusiva só segue com aprovação do mesmo teste, com os mesmos parâmetros, usada uma única vez."""
+        """Aceita aprovação exata de uso único ou campanha aprovada e limitada."""
         if acao not in ACOES:
             raise Bloqueado("ação desconhecida")
         if not ACOES[acao]:
@@ -263,10 +264,41 @@ class Guardian:
         with self.banco.tx():
             n = self.banco.exec("UPDATE aprovacoes SET situacao='usada' WHERE id=? AND projeto=? AND impressao=? AND situacao='aprovada' AND expira>?",
                                 aprovacao or "", projeto, impressao(projeto, acao, parametros), time.time())
-            self.auditoria.registrar(ator, "aprovacao.usada" if n else "guardian.bloqueio",
-                                     {"id": aprovacao, "acao": acao, "motivo": "" if n else "sem aprovação válida"}, projeto)
-        if not n:
+            campanha = False
+            if not n and aprovacao and not (self.parado(projeto) or self.vigencia(projeto)):
+                c = self.banco.um("SELECT acoes FROM campanhas WHERE id=? AND projeto=? AND situacao='ativa' AND expira>?", aprovacao, projeto, time.time())
+                if c and acao in json.loads(c["acoes"]):
+                    campanha = bool(self.banco.exec("UPDATE campanhas SET usadas=usadas+1 WHERE id=? AND projeto=? AND situacao='ativa' AND expira>? AND usadas<limite",
+                                                    aprovacao, projeto, time.time()))
+            self.auditoria.registrar(ator, "campanha.usada" if campanha else "aprovacao.usada" if n else "guardian.bloqueio",
+                                     {"id": aprovacao, "acao": acao, "motivo": "" if n or campanha else "sem autorização válida"}, projeto)
+        if not (n or campanha):
             raise Bloqueado("Teste intrusivo sem aprovação válida.")
+
+    def criar_campanha(self, projeto: str, acoes: list[str], minutos: int, limite: int, usuario: dict) -> str:
+        if not pode(usuario["papel"], "aprovar"):
+            raise Bloqueado("Seu papel não permite aprovar campanhas.")
+        if self.parado(projeto) or self.vigencia(projeto):
+            raise Bloqueado("Projeto parado ou sem autorização vigente.")
+        permitidas = {"http.reflexo", "rede.portas"}
+        if not acoes or set(acoes) - permitidas or len(acoes) != len(set(acoes)):
+            raise ValueError("Escolha apenas verificações nativas intrusivas.")
+        if not 1 <= minutos <= 480 or not 1 <= limite <= 500:
+            raise ValueError("A campanha dura de 1 a 480 minutos e permite de 1 a 500 ações.")
+        cid = novo_id()
+        with self.banco.tx():
+            self.banco.inserir("campanhas", id=cid, projeto=projeto, acoes=js(acoes), limite=limite,
+                               expira=time.time() + minutos * 60, criada_por=usuario["login"], criado=agora())
+            self.auditoria.registrar(usuario["login"], "campanha.criada", {"id": cid, "acoes": acoes, "minutos": minutos, "limite": limite}, projeto)
+        return cid
+
+    def revogar_campanha(self, projeto: str, campanha: str, usuario: dict):
+        if not pode(usuario["papel"], "aprovar"):
+            raise Bloqueado("Seu papel não permite revogar campanhas.")
+        with self.banco.tx():
+            if not self.banco.exec("UPDATE campanhas SET situacao='revogada' WHERE id=? AND projeto=? AND situacao='ativa'", campanha, projeto):
+                raise Bloqueado("Campanha inexistente ou já revogada.")
+            self.auditoria.registrar(usuario["login"], "campanha.revogada", {"id": campanha}, projeto)
 
     # Sessões do proxy de saída
     def emitir_token(self, projeto: str, parametros: dict, aprovacao: str, ator: str) -> dict:

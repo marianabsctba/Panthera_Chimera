@@ -31,7 +31,9 @@ Com containers (Docker 28 ou mais novo): `docker compose up -d --build`. O códi
 
 ## Observação autônoma
 
-Depois de registrar autorização e escopo, `POST /api/projetos/{id}/autonomo` inicia uma rodada pela fila. O planejador observa por HTTP os hosts explícitos nas portas 80 e 443 e os serviços web já presentes no grafo. Cada resposta passa pelo Scope Guardian, entra no cofre e alimenta o grafo; uma evidência nova dispara outra rodada. A idempotência da fila encerra o ciclo quando não há novos serviços a observar. Consulte `/api/projetos/{id}/tarefas` para acompanhar tarefas, erros e resultados. Testes intrusivos continuam exigindo aprovação individual.
+Depois de registrar autorização e escopo, abra **Agentes → Execução autônoma**. A observação HTTP começa sem aprovação por ação. Uma pessoa com papel de aprovação pode criar uma campanha com duração, ações permitidas e limite de execuções; depois disso, o agente descobre portas e testa reflexo sem pedir aprovação a cada passo. Cada conexão passa pelo Scope Guardian. As respostas entram no cofre e alimentam o grafo; uma evidência nova dispara outra rodada. A fila evita repetir ações e o ciclo para quando não há novos passos.
+
+Pela API, crie a campanha em `POST /api/projetos/{id}/campanhas` com `{"acoes":["rede.portas","http.reflexo"],"minutos":60,"limite":50}`. Inicie em `POST /api/projetos/{id}/autonomo` com `{"campanha":"ID"}`. Consulte `/api/projetos/{id}/tarefas` e revogue a campanha a qualquer momento.
 
 ## Documentação
 

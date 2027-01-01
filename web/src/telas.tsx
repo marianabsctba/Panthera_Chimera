@@ -149,10 +149,17 @@ export function Testes({ pid, eu }: P) {
 }
 
 export function Agentes({ pid, eu }: P) {
-  const ts = useDados<any[]>(`/projetos/${pid}/tarefas`, 3000), ag = useDados<any[]>('/agentes'), achados = useDados<any[]>(`/projetos/${pid}/achados`), ac = useAcao()
+  const ts = useDados<any[]>(`/projetos/${pid}/tarefas`, 3000), ag = useDados<any[]>('/agentes'), achados = useDados<any[]>(`/projetos/${pid}/achados`), campanhas = useDados<any[]>(`/projetos/${pid}/campanhas`, 5000), ac = useAcao()
   const ultima = (n: string) => ts.dados?.find(x => x.agente === n && x.situacao === 'feita')?.saida
   const plano = ultima('planner'), am = ultima('threat'), nome = (id: string) => achados.dados?.find(a => a.id === id)?.titulo ?? id.slice(0, 8)
+  const iniciar = async (campanha?: string) => { await pos(`/projetos/${pid}/autonomo`, { campanha }); await ts.recarregar() }
   return <>
+    <Painel titulo={t('Execução autônoma')}>
+      {ac.aviso}<p className="fraco">{t('Observa hosts e serviços web no escopo. Uma campanha permite descoberta de portas e testes de reflexo sem aprovar cada ação.')}</p>
+      {pode(eu, 'executar') && <button className="forte" disabled={ac.ocupado} onClick={() => ac.fazer(() => iniciar(), t('Execução iniciada.'))}>{t('Iniciar observação')}</button>}
+      {pode(eu, 'aprovar') && <Formulario botao="Criar campanha" enviar={async v => { await pos(`/projetos/${pid}/campanhas`, { acoes: ['rede.portas', ...(v.reflexo ? ['http.reflexo'] : [])], minutos: v.minutos, limite: v.limite }); await campanhas.recarregar() }} campos={[{ nome: 'minutos', rotulo: 'Duração em minutos', tipo: 'number', valor: 60 }, { nome: 'limite', rotulo: 'Máximo de ações', tipo: 'number', valor: 50 }, { nome: 'reflexo', rotulo: 'Permitir teste de reflexo', tipo: 'checkbox', valor: true }]} />}
+      <Tabela erro={campanhas.erro} linhas={campanhas.dados} colunas={[['Ações', c => c.acoes.join(', ')], ['Uso', c => `${c.usadas} / ${c.limite}`], ['Situação', c => t(c.situacao)], ['Criada por', c => c.criada_por], ['', c => <span className="botoes">{c.situacao === 'ativa' && c.expira * 1000 > Date.now() && pode(eu, 'executar') && <button disabled={ac.ocupado} onClick={() => ac.fazer(() => iniciar(c.id), t('Campanha iniciada.'))}>{t('Iniciar')}</button>}{c.situacao === 'ativa' && pode(eu, 'aprovar') && <button disabled={ac.ocupado} onClick={() => ac.fazer(async () => { await pos(`/projetos/${pid}/campanhas/${c.id}/revogar`); await campanhas.recarregar() })}>{t('Revogar')}</button>}</span>]]} />
+    </Painel>
     <Painel titulo={t('Próximos testes')} lado={pode(eu, 'executar') && <button className="forte" disabled={ac.ocupado} onClick={() => ac.fazer(async () => { await pos(`/projetos/${pid}/planejar`); await ts.recarregar() })}>{t('Planejar próximos testes')}</button>}>{ac.aviso}
       {plano ? <><p>{t('Cobertura')}: {plano.cobertura.cobertos} / {plano.cobertura.servicos}</p><Tabela linhas={plano.passos} colunas={[['Ativo', x => <code>{x.ativo}</code>], ['O que falta', x => x.falta], ['Ferramenta', x => x.ferramenta], ['Intrusivo', x => t(x.intrusivo ? 'sim' : 'não')]]} />{plano.hipoteses.map((h: any, i: number) => <p key={i}><Est v="hipotese" /> <code>{h.ativo}</code> {h.hipotese}</p>)}</> : <p className="vazio">{t('Nenhum registro.')}</p>}</Painel>
     {am && (!!am.narrativas.length || !!am.caminhos.length) && <Painel titulo={t('Caminhos potenciais')}>
