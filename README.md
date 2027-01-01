@@ -29,6 +29,10 @@ Com containers (Docker 28 ou mais novo): `docker compose up -d --build`. O códi
 
 `.venv\Scripts\python testes\demonstracao.py` sobe um laboratório vulnerável só nesta máquina e um projeto pronto. Instale antes o `requirements-dev.txt`. Login e senha estão no início do arquivo, e os dados ficam em uma pasta temporária.
 
+## Observação autônoma
+
+Depois de registrar autorização e escopo, `POST /api/projetos/{id}/autonomo` inicia uma rodada pela fila. O planejador observa por HTTP os hosts explícitos nas portas 80 e 443 e os serviços web já presentes no grafo. Cada resposta passa pelo Scope Guardian, entra no cofre e alimenta o grafo; uma evidência nova dispara outra rodada. A idempotência da fila encerra o ciclo quando não há novos serviços a observar. Consulte `/api/projetos/{id}/tarefas` para acompanhar tarefas, erros e resultados. Testes intrusivos continuam exigindo aprovação individual.
+
 ## Documentação
 
 - [Manual: configuração e uso](docs/manual.md)
@@ -38,3 +42,4 @@ Com containers (Docker 28 ou mais novo): `docker compose up -d --build`. O códi
 - [Decisões de arquitetura](docs/adr)
 
 Use somente em sistemas com autorização formal do dono.
+
