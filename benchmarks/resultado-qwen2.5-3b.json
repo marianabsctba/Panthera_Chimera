@@ -1,0 +1,122 @@
+{
+ "data": "2027-01-01T19:18:55.074+00:00",
+ "modelo": "qwen2.5:3b",
+ "sistema": "Windows-11-10.0.26300-SP0",
+ "python": "3.12.10",
+ "rodadas": [
+  {
+   "semente": 1,
+   "gabarito": 16,
+   "bytes": 38889,
+   "hibrida": {
+    "achados": 16,
+    "verdadeiros": 16,
+    "falsos_positivos": 0,
+    "falsos_negativos": 0,
+    "precisao": 1.0,
+    "cobertura": 1.0,
+    "severidade_certa": 1.0,
+    "tokens": 2381,
+    "chamadas": 3,
+    "segundos": 7.6,
+    "com_evidencia": 1.0,
+    "repeticao": {
+     "tokens": 0,
+     "segundos": 0.0,
+     "respostas_do_cache": 2
+    },
+    "tarefas_com_falha": 0
+   },
+   "so_llm": {
+    "achados": 20,
+    "verdadeiros": 14,
+    "falsos_positivos": 6,
+    "falsos_negativos": 2,
+    "precisao": 0.7,
+    "cobertura": 0.875,
+    "severidade_certa": 0.75,
+    "tokens": 13045,
+    "chamadas": 5,
+    "segundos": 19.1,
+    "com_evidencia": 0.0,
+    "respostas_invalidas": 0
+   }
+  },
+  {
+   "semente": 2,
+   "gabarito": 16,
+   "bytes": 38865,
+   "hibrida": {
+    "achados": 16,
+    "verdadeiros": 16,
+    "falsos_positivos": 0,
+    "falsos_negativos": 0,
+    "precisao": 1.0,
+    "cobertura": 1.0,
+    "severidade_certa": 1.0,
+    "tokens": 2129,
+    "chamadas": 3,
+    "segundos": 5.1,
+    "com_evidencia": 1.0,
+    "repeticao": {
+     "tokens": 0,
+     "segundos": 0.0,
+     "respostas_do_cache": 2
+    },
+    "tarefas_com_falha": 0
+   },
+   "so_llm": {
+    "achados": 24,
+    "verdadeiros": 15,
+    "falsos_positivos": 9,
+    "falsos_negativos": 1,
+    "precisao": 0.625,
+    "cobertura": 0.938,
+    "severidade_certa": 0.938,
+    "tokens": 13101,
+    "chamadas": 5,
+    "segundos": 20.9,
+    "com_evidencia": 0.0,
+    "respostas_invalidas": 0
+   }
+  },
+  {
+   "semente": 3,
+   "gabarito": 16,
+   "bytes": 39619,
+   "hibrida": {
+    "achados": 16,
+    "verdadeiros": 16,
+    "falsos_positivos": 0,
+    "falsos_negativos": 0,
+    "precisao": 1.0,
+    "cobertura": 1.0,
+    "severidade_certa": 1.0,
+    "tokens": 2135,
+    "chamadas": 3,
+    "segundos": 4.9,
+    "com_evidencia": 1.0,
+    "repeticao": {
+     "tokens": 0,
+     "segundos": 0.0,
+     "respostas_do_cache": 2
+    },
+    "tarefas_com_falha": 0
+   },
+   "so_llm": {
+    "achados": 24,
+    "verdadeiros": 15,
+    "falsos_positivos": 9,
+    "falsos_negativos": 1,
+    "precisao": 0.625,
+    "cobertura": 0.938,
+    "severidade_certa": 0.875,
+    "tokens": 13356,
+    "chamadas": 5,
+    "segundos": 21.0,
+    "com_evidencia": 0.0,
+    "respostas_invalidas": 0
+   }
+  }
+ ]
+}
