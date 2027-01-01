@@ -1,0 +1,62 @@
+# Três redes: "painel" publica a interface, "saida" alcança os alvos e "isolada" não tem rota nenhuma para fora.
+# Containers de ferramentas entram só em "isolada": a única porta de saída é o proxy, que consulta o Scope Guardian.
+x-base: &base
+  image: panthera-chimera
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes: [dados:/dados]
+  pids_limit: 256
+  mem_limit: 1g
+
+services:
+  app:
+    <<: *base
+    build: .
+    ports: ["127.0.0.1:${CHIMERA_PORTA:-8600}:8600"]
+    networks: [painel, saida]
+    environment:
+      CHIMERA_HOSTS: ${CHIMERA_HOSTS:-localhost,127.0.0.1}
+      CHIMERA_HTTPS: ${CHIMERA_HTTPS:-0}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://127.0.0.1:8600/api/estado',timeout=3)"]
+      interval: 10s
+      retries: 6
+
+  proxy:
+    <<: *base
+    command: ["python", "-m", "chimera.proxy"]
+    networks: [isolada, saida]
+    environment: {CHIMERA_PROXY_HOST: 0.0.0.0}
+    depends_on: {app: {condition: service_healthy}}
+
+  # Terminal para rodar ferramentas que aceitam proxy HTTP. Uso: docker compose run --rm ferramenta
+  ferramenta:
+    image: ${FERRAMENTA:-curlimages/curl:8.11.1}
+    profiles: [ferramentas]
+    networks: [isolada]
+    # A rede isolada não baixa nada: modelos do Nuclei e listas de alvos entram por esta pasta, só para leitura.
+    volumes: ["${CHIMERA_ENTRADA:-./entrada}:/entrada:ro"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 2g
+    environment:
+      HTTP_PROXY: http://chimera:${CHIMERA_TOKEN:-}@proxy:8601
+      HTTPS_PROXY: http://chimera:${CHIMERA_TOKEN:-}@proxy:8601
+      http_proxy: http://chimera:${CHIMERA_TOKEN:-}@proxy:8601
+    depends_on: [proxy]
+
+networks:
+  painel:
+  saida:
+  isolada:
+    internal: true
+    # Só "internal" ainda deixa a ferramenta falar com a máquina hospedeira pelo gateway. Exige Docker 28 ou mais novo.
+    driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}
+
+volumes:
+  dados:
