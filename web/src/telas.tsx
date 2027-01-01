@@ -149,11 +149,16 @@ export function Testes({ pid, eu }: P) {
 }
 
 export function Agentes({ pid, eu }: P) {
-  const ts = useDados<any[]>(`/projetos/${pid}/tarefas`, 3000), ag = useDados<any[]>('/agentes'), achados = useDados<any[]>(`/projetos/${pid}/achados`), campanhas = useDados<any[]>(`/projetos/${pid}/campanhas`, 5000), ac = useAcao()
+  const ts = useDados<any[]>(`/projetos/${pid}/tarefas`, 3000), ag = useDados<any[]>('/agentes'), achados = useDados<any[]>(`/projetos/${pid}/achados`), campanhas = useDados<any[]>(`/projetos/${pid}/campanhas`, 5000), missoes = useDados<any[]>(`/projetos/${pid}/missoes`, 3000), ac = useAcao()
   const ultima = (n: string) => ts.dados?.find(x => x.agente === n && x.situacao === 'feita')?.saida
   const plano = ultima('planner'), am = ultima('threat'), nome = (id: string) => achados.dados?.find(a => a.id === id)?.titulo ?? id.slice(0, 8)
   const iniciar = async (campanha?: string) => { await pos(`/projetos/${pid}/autonomo`, { campanha }); await ts.recarregar() }
   return <>
+    <Painel titulo={t('Missões por objetivo')}>
+      <p className="fraco">{t('Descreva o objetivo. O agente escolhe entre verificações conhecidas, guarda evidências e encerra quando não encontra novos passos.')}</p>
+      {pode(eu, 'executar') && <Formulario botao="Iniciar missão" enviar={async v => { await pos(`/projetos/${pid}/missoes`, { objetivo: v.objetivo, limite: v.limite, campanha: v.campanha || null }); await missoes.recarregar(); await ts.recarregar() }} campos={[{ nome: 'objetivo', rotulo: 'Objetivo', tipo: 'textarea', largo: true }, { nome: 'limite', rotulo: 'Máximo de ações', tipo: 'number', valor: 50 }, { nome: 'campanha', rotulo: 'Campanha', opcoes: [['', 'Somente observação'] as [string, string], ...(campanhas.dados ?? []).filter(c => c.situacao === 'ativa' && c.expira * 1000 > Date.now()).map(c => [c.id, `${c.acoes.join(', ')} (${c.usadas}/${c.limite})`] as [string, string])] }]} />}
+      {ac.aviso}<Tabela erro={missoes.erro} linhas={missoes.dados} colunas={[['Objetivo', m => m.objetivo], ['Progresso', m => `${m.usadas} / ${m.limite}`], ['Situação', m => t(m.estado)], ['Início', m => data(m.criado)], ['', m => m.estado === 'ativa' && pode(eu, 'executar') && <button disabled={ac.ocupado} onClick={() => ac.fazer(async () => { await pos(`/projetos/${pid}/missoes/${m.id}/parar`); await missoes.recarregar() })}>{t('Parar')}</button>]]} />
+    </Painel>
     <Painel titulo={t('Execução autônoma')}>
       {ac.aviso}<p className="fraco">{t('Observa hosts e serviços web no escopo. Uma campanha permite descoberta de portas e testes de reflexo sem aprovar cada ação.')}</p>
       {pode(eu, 'executar') && <button className="forte" disabled={ac.ocupado} onClick={() => ac.fazer(() => iniciar(), t('Execução iniciada.'))}>{t('Iniciar observação')}</button>}

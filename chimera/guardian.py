@@ -20,6 +20,7 @@ from .seguranca import Auditoria, pode
 # acao -> exige aprovação humana
 ACOES = {
     "http.observar": False,
+    "http.descobrir": False,
     "http.reflexo": True,
     "rede.portas": True,
     "proxy.sessao": True,

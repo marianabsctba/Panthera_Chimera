@@ -5,8 +5,9 @@ import socket
 import ssl
 import time
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from http.client import HTTPException, HTTPResponse
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 
 from .guardian import Bloqueado, Guardian, ler_portas
 
@@ -137,6 +138,49 @@ def reflexo(g, projeto, p, ator) -> dict:
     return {"ativos": [], "achados": a, "resposta": {**r, "corpo": r["corpo"][:4000]}, "controle": {"url": p["url"], "status": base["status"], "corpo": base["corpo"][:2000]}, "refletido": bool(a)}
 
 
+class _Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            for nome, valor in attrs:
+                if nome == "href" and valor:
+                    self.links.append(valor)
+
+
+def descobrir(g, projeto, p, ator) -> dict:
+    """Lê uma página e devolve até 20 rotas do mesmo host, sem seguir links nesta chamada."""
+    r = requisitar(g, projeto, "http.descobrir", p["url"], ator)
+    origem = urlsplit(p["url"])
+    parser = _Links()
+    if any(k.lower() == "content-type" and "html" in v.lower() for k, v in r["cabecalhos"]):
+        parser.feed(r["corpo"])
+    links = []
+    for href in parser.links[:200]:
+        try:
+            u = urlsplit(urljoin(p["url"], href))._replace(fragment="")
+            if u.scheme not in ("http", "https") or u.username or u.hostname != origem.hostname:
+                continue
+            porta = u.port or (443 if u.scheme == "https" else 80)
+            if not g.no_escopo(projeto, u.hostname, porta):
+                continue
+            # Os valores da query podem ser dados sensíveis. Só os nomes interessam ao planejador.
+            query = urlencode([(k, "") for k, _ in parse_qsl(u.query, keep_blank_values=True)[:5]])
+            url = u._replace(query=query).geturl()
+            if len(url) <= 2000 and url not in links and url != p["url"]:
+                links.append(url)
+            if len(links) >= 20:
+                break
+        except ValueError:
+            continue
+    ativos = [{"host": urlsplit(url).hostname, "porta": urlsplit(url).port or (443 if url.startswith("https:") else 80),
+               "protocolo": "tcp", "servico": urlsplit(url).scheme, "url": url} for url in links]
+    return {"ativos": ativos, "achados": [], "links": links,
+            "resposta": {"url": p["url"], "status": r["status"], "cabecalhos": r["cabecalhos"], "corpo": r["corpo"][:2000]}}
+
+
 def portas(g, projeto, p, ator) -> dict:
     lista = [n for a, b in ler_portas(p["portas"]) for n in range(a, b + 1)]
     if not 1 <= len(lista) <= 100:
@@ -151,7 +195,8 @@ def portas(g, projeto, p, ator) -> dict:
     return {"ativos": ativos, "achados": [], "sem_resposta": fechadas}
 
 
-VERIFICACOES = {"http.observar": (observar, {"url"}), "http.reflexo": (reflexo, {"url", "parametro"}), "rede.portas": (portas, {"host", "portas"})}
+VERIFICACOES = {"http.observar": (observar, {"url"}), "http.descobrir": (descobrir, {"url"}),
+                "http.reflexo": (reflexo, {"url", "parametro"}), "rede.portas": (portas, {"host", "portas"})}
 
 
 def validar(acao: str, p: dict) -> dict:

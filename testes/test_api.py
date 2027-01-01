@@ -79,6 +79,15 @@ def test_campanha_criada_uma_vez_e_usada_pelo_autonomo(app, adm, pid):
     assert adm("GET", f"/projetos/{pid}/campanhas").json()[0]["situacao"] == "revogada"
 
 
+def test_missao_com_objetivo_e_parada(app, adm, pid):
+    r = adm("POST", f"/projetos/{pid}/missoes", {"objetivo": "Mapear a superfície web autorizada", "limite": 8})
+    assert r.status_code == 200
+    mid = r.json()["id"]
+    assert adm("GET", f"/projetos/{pid}/missoes").json()[0]["objetivo"] == "Mapear a superfície web autorizada"
+    assert adm("POST", f"/projetos/{pid}/missoes/{mid}/parar").status_code == 200
+    assert adm("GET", f"/projetos/{pid}/missoes").json()[0]["estado"] == "parada"
+
+
 def test_papeis_e_csrf(app, adm, pid):
     uid, p = novo(adm, app, "bia", "pentester")
     assert adm("POST", f"/projetos/{pid}/membros/{uid}", {"dentro": True}).status_code == 200

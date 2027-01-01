@@ -35,6 +35,8 @@ Depois de registrar autorização e escopo, abra **Agentes → Execução autôn
 
 Pela API, crie a campanha em `POST /api/projetos/{id}/campanhas` com `{"acoes":["rede.portas","http.reflexo"],"minutos":60,"limite":50}`. Inicie em `POST /api/projetos/{id}/autonomo` com `{"campanha":"ID"}`. Consulte `/api/projetos/{id}/tarefas` e revogue a campanha a qualquer momento.
 
+Em **Agentes → Missões por objetivo**, descreva o que quer investigar e defina o máximo de ações. A missão persiste no banco, observa serviços, descobre links do mesmo host e replaneja a partir das evidências. Com campanha ativa, também pode mapear portas e testar parâmetros conhecidos. A IA, quando configurada, ordena somente candidatos já produzidos e validados pelo código; sem IA, a ordem é determinística. A missão termina no limite ou quando não há novas tarefas. Pela API, use `POST /api/projetos/{id}/missoes` com `{"objetivo":"Examinar a superfície web autorizada","limite":50,"campanha":"ID"}` e consulte `GET /api/projetos/{id}/missoes`.
+
 ## Documentação
 
 - [Manual: configuração e uso](docs/manual.md)

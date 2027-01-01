@@ -3,6 +3,7 @@
 Cada um resolve por código o que dá. O modelo entra só onde há texto ou raciocínio aberto, sempre opcional,
 e nunca muda estado, severidade ou escopo.
 """
+import hashlib
 import json
 import re
 import time
@@ -118,9 +119,18 @@ class Contexto:
     def por_regra(self):
         self._s.governor.evitada(self.projeto, self.contrato.nome, self.tarefa["id"])
 
-    def verificar(self, acao, parametros, ator, campanha=None):
+    def auditar(self, evento, detalhes, ator):
+        self._exigir("auditar")
+        self._s.auditoria.registrar(ator, evento, detalhes, self.projeto)
+
+    def verificar(self, acao, parametros, ator, campanha=None, missao=None):
         self._exigir("verificar")
-        return self._s.verificar(self.projeto, acao, parametros, ator, autonomo=True, campanha=campanha)
+        if missao:
+            with self._s.banco.tx():
+                if not self._s.banco.exec("UPDATE missoes SET usadas=usadas+1,atualizado=? WHERE id=? AND projeto=? AND estado='ativa' AND usadas<limite",
+                                          agora(), missao, self.projeto):
+                    raise Parada("Missão parada ou limite de ações atingido.")
+        return self._s.verificar(self.projeto, acao, parametros, ator, autonomo=True, campanha=campanha, missao=missao)
 
 
 class Agente:
@@ -223,7 +233,8 @@ def _asset(ctx, e):
     meta = json.loads(ev["meta"])
     if meta.get("autonomo") and meta.get("operador"):
         eventos.append(("planner", {"revisao": ev["id"], "autonomo": True, "usuario": meta["operador"],
-                                    **({"campanha": meta["campanha"]} if meta.get("campanha") else {})}))
+                                    **({"campanha": meta["campanha"]} if meta.get("campanha") else {}),
+                                    **({"missao": meta["missao"]} if meta.get("missao") else {})}))
     return {"ativos": n, "fora_do_escopo": fora}, eventos
 
 
@@ -452,21 +463,31 @@ def _remediation(ctx, _):
 
 
 PLANO_IA = obj(hipoteses=lista(obj(ativo={"type": "string", "maxLength": 200}, hipotese=TEXTO), 6))
+ESCOLHA_IA = obj(prioridades=lista({"type": "string", "pattern": "^C[1-9][0-9]?$"}, 20))
 
 
 PLANEJAR = {"type": "object", "properties": {"revisao": {"type": "string", "maxLength": 64},
             "autonomo": {"type": "boolean"}, "usuario": {"type": "string", "maxLength": 100},
-            "campanha": ID},
+            "campanha": ID, "missao": ID},
             "required": ["revisao"], "additionalProperties": False}
-SONDA = {"type": "object", "properties": {"acao": {"enum": ["http.observar", "http.reflexo", "rede.portas"]},
-         "parametros": {"type": "object"}, "usuario": {"type": "string", "maxLength": 100}, "campanha": ID},
+SONDA = {"type": "object", "properties": {"acao": {"enum": ["http.observar", "http.descobrir", "http.reflexo", "rede.portas"]},
+         "parametros": {"type": "object"}, "usuario": {"type": "string", "maxLength": 100}, "campanha": ID, "missao": ID},
          "required": ["acao", "parametros", "usuario"], "additionalProperties": False}
+SONDA_SAIDA = {"type": "object", "properties": {"evidencia": {"anyOf": [ID, {"type": "null"}]},
+               "achados": {"type": "integer"}, "ativos": {"type": "integer"}, "erro": {"type": "string", "maxLength": 200}},
+               "required": ["evidencia", "achados", "ativos"], "additionalProperties": False}
 
 
-@agente("planner", "Mede a cobertura por ativo e propõe os próximos testes.", {"ler", "ia"}, {"sonda"}, PLANEJAR,
+@agente("planner", "Mede a cobertura por ativo e propõe os próximos testes.", {"ler", "ia", "auditar"}, {"sonda"}, PLANEJAR,
         obj(passos={"type": "array"}, hipoteses={"type": "array"}, cobertura=LIVRE, ia={"type": "boolean"}), "Cada ativo autorizado tem a cobertura medida e os testes que faltam.", orcamento=20_000, nivel=2)
 def _planner(ctx, pedido):
     b, p = ctx.banco, ctx.projeto
+    missao = None
+    if pedido.get("missao"):
+        missao = b.um("SELECT * FROM missoes WHERE id=? AND projeto=?", pedido["missao"], p)
+        if not missao or missao["estado"] != "ativa":
+            return {"passos": [], "hipoteses": [], "cobertura": {"servicos": 0, "cobertos": 0}, "ia": False}, []
+        pedido = {**pedido, "usuario": missao["usuario"], "campanha": missao["campanha"]}
     feitos: dict[str, set] = {}
     for r in b.todos("SELECT n.chave,a.origem FROM arestas a JOIN nos n ON n.id=a.de WHERE a.projeto=? AND n.tipo IN('ip','dominio','servico')", p):
         feitos.setdefault(r["chave"], set()).update(r["origem"].split(","))
@@ -510,10 +531,24 @@ def _planner(ctx, pedido):
                 continue
             esquema = "https" if servico == "https" or porta in ("443", "8443") else "http"
             urls.append(f"{esquema}://{host}:{porta}/")
+        rotas = []
+        if missao:
+            from urllib.parse import urlsplit
+            for r in b.todos("SELECT chave FROM nos WHERE projeto=? AND tipo IN('aplicacao','api') ORDER BY atualizado DESC LIMIT 40", p):
+                u = urlsplit(r["chave"])
+                if u.scheme in ("http", "https") and u.hostname:
+                    rotas.append(r["chave"])
+                    urls.append(r["chave"])
         for url in dict.fromkeys(urls):
             # Uma observação por URL. A fila deduplica o mesmo trabalho entre sessões.
-            eventos.append(("sonda", {"acao": "http.observar", "parametros": {"url": url}, "usuario": pedido["usuario"]}))
+            eventos.append(("sonda", {"acao": "http.observar", "parametros": {"url": url}, "usuario": pedido["usuario"],
+                                      **({"missao": missao["id"]} if missao else {})}))
             if len(eventos) >= 40:
+                break
+        for url in dict.fromkeys(rotas):
+            eventos.append(("sonda", {"acao": "http.descobrir", "parametros": {"url": url}, "usuario": pedido["usuario"],
+                                      "missao": missao["id"]}))
+            if len(eventos) >= 80:
                 break
         campanha = pedido.get("campanha")
         c = b.um("SELECT acoes FROM campanhas WHERE id=? AND projeto=? AND situacao='ativa' AND expira>? AND usadas<limite",
@@ -524,7 +559,8 @@ def _planner(ctx, pedido):
                 portas = [str(n) for n in (21, 22, 80, 443, 8080, 8443) if ctx.guardian.no_escopo(p, r["valor"], n)]
                 if portas:
                     eventos.append(("sonda", {"acao": "rede.portas", "parametros": {"host": r["valor"], "portas": ",".join(portas)},
-                                               "usuario": pedido["usuario"], "campanha": campanha}))
+                                               "usuario": pedido["usuario"], "campanha": campanha,
+                                               **({"missao": missao["id"]} if missao else {})}))
                 if len(eventos) >= 60:
                     break
         if "http.reflexo" in permitidas:
@@ -536,18 +572,47 @@ def _planner(ctx, pedido):
                     continue
                 for nome, _ in parse_qsl(u.query, keep_blank_values=True)[:2]:
                     eventos.append(("sonda", {"acao": "http.reflexo", "parametros": {"url": url, "parametro": nome},
-                                               "usuario": pedido["usuario"], "campanha": campanha}))
+                                               "usuario": pedido["usuario"], "campanha": campanha,
+                                               **({"missao": missao["id"]} if missao else {})}))
                 if len(eventos) >= 80:
                     break
+    if missao:
+        novos = []
+        for destino, entrada in eventos:
+            chave = hashlib.sha256(js([destino, entrada]).encode()).hexdigest()
+            if not b.valor("SELECT 1 FROM tarefas WHERE projeto=? AND idempotencia=?", p, chave):
+                novos.append((destino, entrada))
+        eventos = novos[:max(0, missao["limite"] - missao["usadas"])]
+        if len(eventos) > 1:
+            codigos = {f"C{i}": evento for i, evento in enumerate(eventos, 1)}
+            fatos = [f"Objetivo: {missao['objetivo']}"] + [f"{codigo}: {evento[1]['acao']} {js(evento[1]['parametros'])}" for codigo, evento in codigos.items()]
+            escolha = ctx.ia("Ordene somente os códigos das verificações que melhor atendem ao objetivo. Não invente ações, parâmetros ou destinos.",
+                             fatos, ESCOLHA_IA, max_saida=200)
+            if escolha:
+                ordem = list(dict.fromkeys(c for c in escolha["prioridades"] if c in codigos))
+                eventos = [codigos[c] for c in ordem] + [e for c, e in codigos.items() if c not in ordem]
+        pendentes = b.valor("SELECT count(*) FROM tarefas WHERE projeto=? AND agente='sonda' AND situacao IN('fila','rodando') AND entrada LIKE ?",
+                           p, f'%"missao":"{missao["id"]}"%')
+        if not eventos and not pendentes:
+            with b.tx():
+                b.exec("UPDATE missoes SET estado='concluida',atualizado=? WHERE id=? AND estado='ativa'", agora(), missao["id"])
+                ctx.auditar("missao.concluida", {"id": missao["id"], "acoes": missao["usadas"]}, missao["usuario"])
     return {"passos": passos[:200], "hipoteses": hip, "cobertura": {"servicos": len(conhecidos), "cobertos": cobertos}, "ia": resp is not None}, eventos
 
 
-@agente("sonda", "Observa serviços web conhecidos e guarda a resposta como evidência.", {"ler", "verificar"}, set(), SONDA,
-        obj(evidencia=ID, achados={"type": "integer"}, ativos={"type": "integer"}),
+@agente("sonda", "Executa uma verificação conhecida e guarda a resposta como evidência.", {"ler", "verificar"}, {"planner"}, SONDA,
+        SONDA_SAIDA,
         "A observação foi registrada no cofre; o Guardian conferiu cada conexão.", limite_s=90)
 def _sonda(ctx, entrada):
     ctx.conferir()
-    resultado = ctx.verificar(entrada["acao"], entrada["parametros"], entrada["usuario"], entrada.get("campanha"))
+    try:
+        resultado = ctx.verificar(entrada["acao"], entrada["parametros"], entrada["usuario"], entrada.get("campanha"), entrada.get("missao"))
+    except (Bloqueado, OSError, ValueError) as exc:
+        if not entrada.get("missao"):
+            raise
+        proximo = {"revisao": ctx.tarefa["id"], "autonomo": True, "usuario": entrada["usuario"], "missao": entrada["missao"],
+                   **({"campanha": entrada["campanha"]} if entrada.get("campanha") else {})}
+        return {"evidencia": None, "achados": 0, "ativos": 0, "erro": str(exc).splitlines()[0][:200]}, [("planner", proximo)]
     return {"evidencia": resultado["evidencia"], "achados": resultado["achados"], "ativos": resultado["ativos"]}, []
 
 

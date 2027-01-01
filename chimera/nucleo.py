@@ -1,6 +1,7 @@
 """Monta os serviços uma vez e guarda as operações que a API e os testes compartilham."""
 import json
 import secrets
+import time
 
 from . import provedores, verificacoes
 from .achados import Achados
@@ -12,7 +13,7 @@ from .evidencias import Cofre
 from .fila import Fila
 from .governor import Governor
 from .grafo import Grafo
-from .guardian import Guardian, _data, ler_portas, normalizar_regra
+from .guardian import Bloqueado, Guardian, _data, ler_portas, normalizar_regra
 from .seguranca import Auditoria, Contas, cifrar
 
 
@@ -67,16 +68,39 @@ class Nucleo:
         return {"evidencia": ev["id"], "repetida": ev["repetida"], "tarefa": t}
 
     def verificar(self, projeto: str, acao: str, parametros: dict, ator: str, aprovacao: str | None = None, achado: str | None = None,
-                 autonomo: bool = False, campanha: str | None = None) -> dict:
+                 autonomo: bool = False, campanha: str | None = None, missao: str | None = None) -> dict:
         p = verificacoes.validar(acao, parametros)
         self.guardian.consumir(projeto, acao, p, campanha or aprovacao, ator)
         r = verificacoes.VERIFICACOES[acao][0](self.guardian, projeto, p, ator)
         r.update(executado=agora(), acao=acao, parametros=p)
         ev = self.cofre.guardar(projeto, js(r).encode(), f"{acao}.json", "chimera", "verificacao", ator,
                                 {"ferramenta": "chimera", "acao": acao, "parametros": p, "achado": achado,
-                                 "autonomo": autonomo, "operador": ator if autonomo else None, "campanha": campanha})
+                                 "autonomo": autonomo, "operador": ator if autonomo else None, "campanha": campanha, "missao": missao})
         self.fila.enfileirar(projeto, "evidence", {"evidencia": ev["id"]})
         return {"evidencia": ev["id"], "achados": len(r["achados"]), "ativos": len(r["ativos"])}
+
+    def iniciar_missao(self, projeto: str, objetivo: str, campanha: str | None, limite: int, ator: str) -> dict:
+        objetivo = objetivo.strip()
+        if not 10 <= len(objetivo) <= 500 or not 1 <= limite <= 200:
+            raise ValueError("Informe um objetivo de 10 a 500 caracteres e limite de 1 a 200 ações.")
+        if self.guardian.parado(projeto) or self.guardian.vigencia(projeto):
+            raise Bloqueado("Projeto parado ou sem autorização vigente.")
+        if campanha and not self.banco.valor("SELECT 1 FROM campanhas WHERE id=? AND projeto=? AND situacao='ativa' AND expira>? AND usadas<limite", campanha, projeto, time.time()):
+            raise Bloqueado("Campanha inválida ou expirada.")
+        mid, t = novo_id(), agora()
+        with self.banco.tx():
+            self.banco.inserir("missoes", id=mid, projeto=projeto, objetivo=objetivo, campanha=campanha,
+                               usuario=ator, limite=limite, criado=t, atualizado=t)
+            tarefa = self.fila.enfileirar(projeto, "planner", {"revisao": mid, "autonomo": True, "usuario": ator, "missao": mid,
+                                                          **({"campanha": campanha} if campanha else {})})
+            self.auditoria.registrar(ator, "missao.iniciada", {"id": mid, "objetivo": objetivo, "limite": limite, "campanha": campanha}, projeto)
+        return {"id": mid, "tarefa": tarefa}
+
+    def parar_missao(self, projeto: str, missao: str, ator: str):
+        with self.banco.tx():
+            if not self.banco.exec("UPDATE missoes SET estado='parada',atualizado=? WHERE id=? AND projeto=? AND estado='ativa'", agora(), missao, projeto):
+                raise Bloqueado("Missão inexistente ou já encerrada.")
+            self.auditoria.registrar(ator, "missao.parada", {"id": missao}, projeto)
 
     def retestar(self, projeto: str, achado: str, ator: str, evidencia: str | None = None, aprovacao: str | None = None) -> dict:
         """Sem evidência informada, repete a verificação nativa que gerou o achado."""

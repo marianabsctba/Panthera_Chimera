@@ -140,6 +140,12 @@ class Autonomo(M):
     campanha: str | None = None
 
 
+class Missao(M):
+    objetivo: Longo
+    campanha: str | None = None
+    limite: int = 50
+
+
 class Estado(M):
     estado: Literal["hipotese", "suspeita", "validado", "falso_positivo", "corrigido"]
     justificativa: Longo
@@ -644,6 +650,19 @@ def criar_app(cfg: Config | None = None, nucleo: Nucleo | None = None, trabalhad
         rev = b.valor("SELECT count(*)||':'||coalesce(max(atualizado),'') FROM nos WHERE projeto=?", pid) + ":" + str(b.valor("SELECT count(*) FROM escopo WHERE projeto=?", pid))
         return {"tarefa": n.fila.enfileirar(pid, "planner", {"revisao": rev, "autonomo": True, "usuario": u["login"],
                                                        **({"campanha": d.campanha} if d.campanha else {})})}
+
+    @app.get("/api/projetos/{pid}/missoes")
+    def missoes(pid: str, u: Annotated[dict, PLer]):
+        return b.todos("SELECT * FROM missoes WHERE projeto=? ORDER BY criado DESC LIMIT 100", pid)
+
+    @app.post("/api/projetos/{pid}/missoes")
+    def iniciar_missao(pid: str, d: Missao, u: Annotated[dict, no_projeto("executar")]):
+        return n.iniciar_missao(pid, d.objetivo, d.campanha, d.limite, u["login"])
+
+    @app.post("/api/projetos/{pid}/missoes/{mid}/parar")
+    def parar_missao(pid: str, mid: str, u: Annotated[dict, no_projeto("executar")]):
+        n.parar_missao(pid, mid, u["login"])
+        return {"ok": True}
 
     @app.get("/api/projetos/{pid}/relatorios")
     def relatorios(pid: str, u: Annotated[dict, PLer]):

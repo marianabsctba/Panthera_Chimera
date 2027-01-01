@@ -16,7 +16,7 @@ def test_planejador_autonomo_agenda_somente_observacao(n, modelo, monkeypatch):
     n.grafo.no(pid, "servico", "app.exemplo.com:22", servico="ssh")
     chamadas = []
 
-    def observar(projeto, acao, parametros, ator, autonomo=False, campanha=None):
+    def observar(projeto, acao, parametros, ator, autonomo=False, campanha=None, missao=None):
         chamadas.append((projeto, acao, parametros, ator))
         return {"evidencia": "a" * 32, "achados": 0, "ativos": 1}
 
@@ -72,7 +72,7 @@ def test_campanha_ativa_descobre_portas_sem_pedir_cada_acao(n, admin, monkeypatc
     campanha = n.guardian.criar_campanha(pid, ["rede.portas"], 30, 3, admin)
     chamadas = []
 
-    def verificar(projeto, acao, parametros, ator, autonomo=False, campanha=None):
+    def verificar(projeto, acao, parametros, ator, autonomo=False, campanha=None, missao=None):
         chamadas.append((acao, parametros, campanha))
         return {"evidencia": "a" * 32, "achados": 0, "ativos": 0}
 
@@ -83,13 +83,79 @@ def test_campanha_ativa_descobre_portas_sem_pedir_cada_acao(n, admin, monkeypatc
     assert all(x[0] != "http.reflexo" for x in chamadas)
 
 
-def test_banco_v1_migra_campanhas(n):
+def test_banco_v1_migra_campanhas_e_missoes(n):
     n.banco.fechar()
     with sqlite3.connect(n.cfg.banco) as c:
         c.execute("DROP TABLE campanhas")
+        c.execute("DROP TABLE missoes")
         c.execute("PRAGMA user_version=1")
     atualizado = Banco(n.cfg.banco)
     assert atualizado.valor("SELECT count(*) FROM campanhas") == 0
-    assert atualizado.valor("PRAGMA user_version") == 2
+    assert atualizado.valor("SELECT count(*) FROM missoes") == 0
+    assert atualizado.valor("PRAGMA user_version") == 3
     atualizado.fechar()
+
+
+def test_banco_v2_migra_missoes(n):
+    n.banco.fechar()
+    with sqlite3.connect(n.cfg.banco) as c:
+        c.execute("DROP TABLE missoes")
+        c.execute("PRAGMA user_version=2")
+    atualizado = Banco(n.cfg.banco)
+    assert atualizado.valor("SELECT count(*) FROM missoes") == 0
+    assert atualizado.valor("PRAGMA user_version") == 3
+    atualizado.fechar()
+
+
+def test_missao_persegue_objetivo_e_encerra_no_plato(n, admin, monkeypatch):
+    pid = preparar(n, admin)
+    n.grafo.no(pid, "servico", "app.exemplo.com:80", servico="http")
+
+    def observar(guardian, projeto, parametros, ator):
+        return {"ativos": [{"host": "app.exemplo.com", "porta": 80, "protocolo": "tcp", "servico": "http", "url": parametros["url"]}],
+                "achados": [], "resposta": {"status": 200}}
+
+    monkeypatch.setitem(verificacoes.VERIFICACOES, "http.observar", (observar, {"url"}))
+    monkeypatch.setitem(verificacoes.VERIFICACOES, "http.descobrir", (lambda *args: {"ativos": [], "achados": [], "links": []}, {"url"}))
+    mid = n.iniciar_missao(pid, "Examinar a exposição web do serviço", None, 5, admin["login"])["id"]
+    assert 3 <= n.fila.drenar() < 30
+    m = n.banco.um("SELECT estado,usadas FROM missoes WHERE id=?", mid)
+    assert m == {"estado": "concluida", "usadas": 2}
+    assert n.banco.valor("SELECT count(*) FROM evidencias WHERE projeto=? AND json_extract(meta,'$.missao')=?", pid, mid) == 2
+
+
+def test_missao_encerra_apos_falha_de_conexao(n, admin, monkeypatch):
+    pid = preparar(n, admin)
+    n.grafo.no(pid, "servico", "app.exemplo.com:80", servico="http")
+
+    def indisponivel(*args):
+        raise OSError("serviço indisponível")
+
+    monkeypatch.setitem(verificacoes.VERIFICACOES, "http.observar", (indisponivel, {"url"}))
+    mid = n.iniciar_missao(pid, "Examinar a exposição web do serviço", None, 5, admin["login"])["id"]
+    n.fila.drenar()
+    assert n.banco.valor("SELECT estado FROM missoes WHERE id=?", mid) == "concluida"
+    assert n.banco.valor("SELECT saida FROM tarefas WHERE projeto=? AND agente='sonda'", pid).find("serviço indisponível") >= 0
+
+
+def test_missao_parada_nao_executa(n, admin):
+    pid = preparar(n, admin)
+    n.grafo.no(pid, "servico", "app.exemplo.com:80", servico="http")
+    mid = n.iniciar_missao(pid, "Examinar a exposição web do serviço", None, 5, admin["login"])["id"]
+    n.parar_missao(pid, mid, admin["login"])
+    n.fila.drenar()
+    assert n.banco.valor("SELECT count(*) FROM tarefas WHERE projeto=? AND agente='sonda'", pid) == 0
+
+
+def test_descoberta_web_mantem_host_e_remove_valores_da_query(n, admin, monkeypatch):
+    pid = preparar(n, admin)
+
+    def resposta(*args):
+        return {"url": "http://app.exemplo.com/", "status": 200, "cabecalhos": [["Content-Type", "text/html"]],
+                "corpo": '<a href="/busca?q=segredo&id=42">Busca</a><a href="https://fora.com/">Fora</a><a href="javascript:alert(1)">JS</a>'}
+
+    monkeypatch.setattr(verificacoes, "requisitar", resposta)
+    r = verificacoes.descobrir(n.guardian, pid, {"url": "http://app.exemplo.com/"}, "mari")
+    assert r["links"] == ["http://app.exemplo.com/busca?q=&id="]
+    assert len(r["ativos"]) == 1
 
