@@ -614,6 +614,12 @@ def criar_app(cfg: Config | None = None, nucleo: Nucleo | None = None, trabalhad
         rev = b.valor("SELECT count(*)||':'||coalesce(max(atualizado),'') FROM nos WHERE projeto=?", pid) + ":" + str(b.valor("SELECT count(*) FROM escopo WHERE projeto=?", pid))
         return {"tarefa": n.fila.enfileirar(pid, "planner", {"revisao": rev})}
 
+    @app.post("/api/projetos/{pid}/autonomo")
+    def autonomo(pid: str, u: Annotated[dict, no_projeto("executar")]):
+        """Planeja e executa observações web permitidas sobre serviços já descobertos."""
+        rev = b.valor("SELECT count(*)||':'||coalesce(max(atualizado),'') FROM nos WHERE projeto=?", pid) + ":" + str(b.valor("SELECT count(*) FROM escopo WHERE projeto=?", pid))
+        return {"tarefa": n.fila.enfileirar(pid, "planner", {"revisao": rev, "autonomo": True, "usuario": u["login"]})}
+
     @app.get("/api/projetos/{pid}/relatorios")
     def relatorios(pid: str, u: Annotated[dict, PLer]):
         return b.todos("SELECT * FROM relatorios WHERE projeto=? ORDER BY criado DESC", pid)
@@ -750,3 +756,4 @@ def _recursos() -> dict:
         _gpu["t"] = time.monotonic()
     p = psutil.Process()
     return {"cpu": psutil.cpu_percent(0.1), "ram_usada_mb": m.used // 2**20, "ram_total_mb": m.total // 2**20, "processo_mb": p.memory_info().rss // 2**20, "gpu": _gpu["v"]}
+
