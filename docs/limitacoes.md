@@ -1,6 +1,7 @@
 # Limitações
 
 - **Não explora.** As três verificações próprias observam cabeçalhos e TLS, testam reflexo de parâmetro e mapeiam portas. Prova de exploração é feita pelo pentester e anexada como evidência.
+- **Autonomia limitada à observação HTTP.** O ciclo automático cobre hosts explícitos e serviços web conhecidos. Ele não executa hipóteses livres, ferramentas externas ou provas de exploração.
 - **Ferramentas externas não são disparadas pela interface.** Elas rodam pelo terminal, na rede isolada, e o resultado é importado.
 - **Nmap não usa proxy HTTP.** Por isso não roda na rede isolada. Rodado por fora, o escopo só é conferido na importação.
 - **O proxy vê o destino, não o conteúdo HTTPS.** Ele decide por host, IP e porta. Método e caminho dentro do TLS não são filtrados.
@@ -12,3 +13,4 @@
 - **Provedores externos não foram testados com contas reais.** O formato OpenAI e o Anthropic foram testados só com respostas simuladas. Ollama foi testado de verdade.
 - **Sem OpenTelemetry.** Há métricas no formato do Prometheus e auditoria, mas não rastreamento distribuído.
 - **WSL:** nos testes, o Ubuntu do WSL desligou sozinho quando não havia terminal aberto, e os containers pararam junto. Mantenha um terminal aberto.
+
