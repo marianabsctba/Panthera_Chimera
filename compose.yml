@@ -7,7 +7,7 @@ x-base: &base
   tmpfs: [/tmp]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  volumes: [dados:/dados]
+  volumes: ["${CHIMERA_DADOS_BIND:-dados}:/dados"]
   pids_limit: 256
   mem_limit: 1g
 
@@ -31,7 +31,6 @@ services:
     command: ["python", "-m", "chimera.proxy"]
     networks: [isolada, saida]
     environment: {CHIMERA_PROXY_HOST: 0.0.0.0}
-    depends_on: {app: {condition: service_healthy}}
 
   # Terminal para rodar ferramentas que aceitam proxy HTTP. Uso: docker compose run --rm ferramenta
   ferramenta:

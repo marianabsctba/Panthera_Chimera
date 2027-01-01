@@ -23,6 +23,7 @@ ACOES = {
     "http.descobrir": False,
     "http.reflexo": True,
     "rede.portas": True,
+    "tool.nuclei": True,
     "proxy.sessao": True,
     "proxy.conexao": False,
 }
@@ -281,7 +282,7 @@ class Guardian:
             raise Bloqueado("Seu papel não permite aprovar campanhas.")
         if self.parado(projeto) or self.vigencia(projeto):
             raise Bloqueado("Projeto parado ou sem autorização vigente.")
-        permitidas = {"http.reflexo", "rede.portas"}
+        permitidas = {"http.reflexo", "rede.portas", "tool.nuclei", "proxy.sessao"}
         if not acoes or set(acoes) - permitidas or len(acoes) != len(set(acoes)):
             raise ValueError("Escolha apenas verificações nativas intrusivas.")
         if not 1 <= minutos <= 480 or not 1 <= limite <= 500:
@@ -299,6 +300,7 @@ class Guardian:
         with self.banco.tx():
             if not self.banco.exec("UPDATE campanhas SET situacao='revogada' WHERE id=? AND projeto=? AND situacao='ativa'", campanha, projeto):
                 raise Bloqueado("Campanha inexistente ou já revogada.")
+            self.banco.exec("DELETE FROM tokens_saida WHERE campanha=? AND projeto=?", campanha, projeto)
             self.auditoria.registrar(usuario["login"], "campanha.revogada", {"id": campanha}, projeto)
 
     # Sessões do proxy de saída
@@ -312,11 +314,16 @@ class Guardian:
         token = secrets.token_urlsafe(32)
         with self.banco.tx():
             self.consumir(projeto, "proxy.sessao", parametros, aprovacao, ator)
+            campanha = self.banco.valor("SELECT id FROM campanhas WHERE id=? AND projeto=?", aprovacao, projeto)
             self.banco.inserir("tokens_saida", id=hashlib.sha256(token.encode()).hexdigest(), projeto=projeto, usuario=ator,
-                               aprovacao=aprovacao, expira=time.time() + minutos * 60)
+                               aprovacao=None if campanha else aprovacao, campanha=campanha, expira=time.time() + minutos * 60)
         return {"usuario": "chimera", "token": token, "minutos": minutos}
 
     def token_valido(self, token: str) -> dict | None:
         h = hashlib.sha256(token.encode()).hexdigest()
         t = self.banco.um("SELECT * FROM tokens_saida WHERE id=? AND expira>?", h, time.time())
-        return t if t and hmac.compare_digest(t["id"], h) else None
+        if not t or not hmac.compare_digest(t["id"], h):
+            return None
+        if t["campanha"] and not self.banco.valor("SELECT 1 FROM campanhas WHERE id=? AND projeto=? AND situacao='ativa' AND expira>?", t["campanha"], t["projeto"], time.time()):
+            return None
+        return t

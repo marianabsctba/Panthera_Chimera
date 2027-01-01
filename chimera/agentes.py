@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from . import adaptadores, verificacoes
 from .achados import ORDEM, PESO, Achados, ativo_de, publico
-from .adaptadores import Achado, Ativo
+from .adaptadores import Achado, Ativo, Invalido
 from .db import agora, js, novo_id
 from .fila import Parada
 from .governor import Pedido, SemIA
@@ -125,12 +125,20 @@ class Contexto:
 
     def verificar(self, acao, parametros, ator, campanha=None, missao=None):
         self._exigir("verificar")
+        self._reservar_missao(missao)
+        return self._s.verificar(self.projeto, acao, parametros, ator, autonomo=True, campanha=campanha, missao=missao)
+
+    def ferramenta_nuclei(self, url, campanha, ator, missao=None):
+        self._exigir("ferramenta")
+        self._reservar_missao(missao)
+        return self._s.executar_nuclei(self.projeto, url, campanha, ator, missao)
+
+    def _reservar_missao(self, missao):
         if missao:
             with self._s.banco.tx():
                 if not self._s.banco.exec("UPDATE missoes SET usadas=usadas+1,atualizado=? WHERE id=? AND projeto=? AND estado='ativa' AND usadas<limite",
                                           agora(), missao, self.projeto):
                     raise Parada("Missão parada ou limite de ações atingido.")
-        return self._s.verificar(self.projeto, acao, parametros, ator, autonomo=True, campanha=campanha, missao=missao)
 
 
 class Agente:
@@ -476,9 +484,16 @@ SONDA = {"type": "object", "properties": {"acao": {"enum": ["http.observar", "ht
 SONDA_SAIDA = {"type": "object", "properties": {"evidencia": {"anyOf": [ID, {"type": "null"}]},
                "achados": {"type": "integer"}, "ativos": {"type": "integer"}, "erro": {"type": "string", "maxLength": 200}},
                "required": ["evidencia", "achados", "ativos"], "additionalProperties": False}
+NUCLEI_ENTRADA = {"type": "object", "properties": {"acao": {"const": "tool.nuclei"},
+                  "parametros": obj(url={"type": "string", "maxLength": 2000}), "usuario": {"type": "string"},
+                  "campanha": ID, "missao": ID},
+                  "required": ["acao", "parametros", "usuario", "campanha", "missao"], "additionalProperties": False}
+NUCLEI_SAIDA = {"type": "object", "properties": {"evidencia": {"anyOf": [ID, {"type": "null"}]},
+                "achados": {"type": "integer"}, "repetida": {"type": "boolean"}, "erro": {"type": "string", "maxLength": 300}},
+                "required": ["evidencia", "achados"], "additionalProperties": False}
 
 
-@agente("planner", "Mede a cobertura por ativo e propõe os próximos testes.", {"ler", "ia", "auditar"}, {"sonda"}, PLANEJAR,
+@agente("planner", "Mede a cobertura por ativo e propõe os próximos testes.", {"ler", "ia", "auditar"}, {"sonda", "nuclei"}, PLANEJAR,
         obj(passos={"type": "array"}, hipoteses={"type": "array"}, cobertura=LIVRE, ia={"type": "boolean"}), "Cada ativo autorizado tem a cobertura medida e os testes que faltam.", orcamento=20_000, nivel=2)
 def _planner(ctx, pedido):
     b, p = ctx.banco, ctx.projeto
@@ -576,6 +591,13 @@ def _planner(ctx, pedido):
                                                **({"missao": missao["id"]} if missao else {})}))
                 if len(eventos) >= 80:
                     break
+        if missao and {"tool.nuclei", "proxy.sessao"} <= permitidas:
+            for url in dict.fromkeys(urls):
+                if len([e for e in eventos if e[0] == "nuclei"]) >= 10:
+                    break
+                if url.endswith("/"):
+                    eventos.append(("nuclei", {"acao": "tool.nuclei", "parametros": {"url": url}, "usuario": pedido["usuario"],
+                                              "campanha": campanha, "missao": missao["id"]}))
     if missao:
         novos = []
         for destino, entrada in eventos:
@@ -591,7 +613,7 @@ def _planner(ctx, pedido):
             if escolha:
                 ordem = list(dict.fromkeys(c for c in escolha["prioridades"] if c in codigos))
                 eventos = [codigos[c] for c in ordem] + [e for c, e in codigos.items() if c not in ordem]
-        pendentes = b.valor("SELECT count(*) FROM tarefas WHERE projeto=? AND agente='sonda' AND situacao IN('fila','rodando') AND entrada LIKE ?",
+        pendentes = b.valor("SELECT count(*) FROM tarefas WHERE projeto=? AND agente IN('sonda','nuclei') AND situacao IN('fila','rodando') AND entrada LIKE ?",
                            p, f'%"missao":"{missao["id"]}"%')
         if not eventos and not pendentes:
             with b.tx():
@@ -614,6 +636,22 @@ def _sonda(ctx, entrada):
                    **({"campanha": entrada["campanha"]} if entrada.get("campanha") else {})}
         return {"evidencia": None, "achados": 0, "ativos": 0, "erro": str(exc).splitlines()[0][:200]}, [("planner", proximo)]
     return {"evidencia": resultado["evidencia"], "achados": resultado["achados"], "ativos": resultado["ativos"]}, []
+
+
+@agente("nuclei", "Executa templates HTTP no container isolado e importa JSONL.", {"ler", "ferramenta"}, {"planner"},
+        NUCLEI_ENTRADA, NUCLEI_SAIDA, "A saída foi importada como evidência ou a falha foi registrada.", limite_s=180)
+def _nuclei(ctx, entrada):
+    try:
+        resultado = ctx.ferramenta_nuclei(entrada["parametros"]["url"], entrada["campanha"], entrada["usuario"], entrada["missao"])
+    except (Bloqueado, OSError, ValueError, RuntimeError, Invalido) as exc:
+        proximo = {"revisao": ctx.tarefa["id"], "autonomo": True, "usuario": entrada["usuario"],
+                   "campanha": entrada["campanha"], "missao": entrada["missao"]}
+        return {"evidencia": None, "achados": 0, "erro": str(exc).splitlines()[0][:300]}, [("planner", proximo)]
+    if resultado.get("repetida"):
+        proximo = {"revisao": ctx.tarefa["id"], "autonomo": True, "usuario": entrada["usuario"],
+                   "campanha": entrada["campanha"], "missao": entrada["missao"]}
+        return resultado, [("planner", proximo)]
+    return resultado, []
 
 
 RESUMO_IA = obj(resumo={"type": "string", "maxLength": 1500})

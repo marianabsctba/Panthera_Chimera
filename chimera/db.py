@@ -98,10 +98,10 @@ CREATE TABLE base_cve(id TEXT PRIMARY KEY, descricao TEXT NOT NULL, cvss REAL, c
 CREATE TABLE relatorios(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES projetos(id), tipo TEXT NOT NULL, idioma TEXT NOT NULL,
   sha256 TEXT NOT NULL, evidencia TEXT NOT NULL REFERENCES evidencias(id), usuario TEXT NOT NULL, criado TEXT NOT NULL);
 CREATE TABLE tokens_saida(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES projetos(id), usuario TEXT NOT NULL,
-  aprovacao TEXT NOT NULL REFERENCES aprovacoes(id), expira REAL NOT NULL);
+  aprovacao TEXT REFERENCES aprovacoes(id), campanha TEXT REFERENCES campanhas(id), expira REAL NOT NULL);
 CREATE TABLE ajustes(chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
 """
-VERSAO = 3
+VERSAO = 4
 
 
 def agora() -> str:
@@ -130,13 +130,25 @@ class Banco:
                 c.execute("CREATE TABLE campanhas(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES projetos(id), acoes TEXT NOT NULL, limite INTEGER NOT NULL, usadas INTEGER NOT NULL DEFAULT 0, expira REAL NOT NULL, situacao TEXT NOT NULL DEFAULT 'ativa' CHECK(situacao IN('ativa','revogada')), criada_por TEXT NOT NULL, criado TEXT NOT NULL)")
                 c.execute("CREATE TABLE missoes(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES projetos(id), objetivo TEXT NOT NULL, campanha TEXT REFERENCES campanhas(id), usuario TEXT NOT NULL, estado TEXT NOT NULL DEFAULT 'ativa' CHECK(estado IN('ativa','concluida','parada')), limite INTEGER NOT NULL, usadas INTEGER NOT NULL DEFAULT 0, criado TEXT NOT NULL, atualizado TEXT NOT NULL)")
                 c.execute("CREATE INDEX missoes_projeto ON missoes(projeto,criado)")
+                self._migrar_tokens(c)
                 c.execute(f"PRAGMA user_version={VERSAO}")
             elif versao == 2:
                 c.execute("CREATE TABLE missoes(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES projetos(id), objetivo TEXT NOT NULL, campanha TEXT REFERENCES campanhas(id), usuario TEXT NOT NULL, estado TEXT NOT NULL DEFAULT 'ativa' CHECK(estado IN('ativa','concluida','parada')), limite INTEGER NOT NULL, usadas INTEGER NOT NULL DEFAULT 0, criado TEXT NOT NULL, atualizado TEXT NOT NULL)")
                 c.execute("CREATE INDEX missoes_projeto ON missoes(projeto,criado)")
+                self._migrar_tokens(c)
+                c.execute(f"PRAGMA user_version={VERSAO}")
+            elif versao == 3:
+                self._migrar_tokens(c)
                 c.execute(f"PRAGMA user_version={VERSAO}")
             elif versao != VERSAO:
                 raise RuntimeError(f"Banco na versão {versao}, programa espera {VERSAO}.")
+
+    @staticmethod
+    def _migrar_tokens(c):
+        c.execute("CREATE TABLE tokens_saida_novo(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES projetos(id), usuario TEXT NOT NULL, aprovacao TEXT REFERENCES aprovacoes(id), campanha TEXT REFERENCES campanhas(id), expira REAL NOT NULL)")
+        c.execute("INSERT INTO tokens_saida_novo(id,projeto,usuario,aprovacao,expira) SELECT id,projeto,usuario,aprovacao,expira FROM tokens_saida")
+        c.execute("DROP TABLE tokens_saida")
+        c.execute("ALTER TABLE tokens_saida_novo RENAME TO tokens_saida")
 
     @property
     def con(self) -> sqlite3.Connection:

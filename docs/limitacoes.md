@@ -1,9 +1,9 @@
 # Limitações
 
 - **Não explora.** As três verificações próprias observam cabeçalhos e TLS, testam reflexo de parâmetro e mapeiam portas. Prova de exploração é feita pelo pentester e anexada como evidência.
-- **Autonomia limitada às verificações nativas.** O ciclo cobre observação HTTP; uma campanha aprovada acrescenta descoberta de portas e teste de reflexo. Ele não executa hipóteses livres, ferramentas externas ou provas de exploração.
+- **Autonomia limitada ao catálogo.** O ciclo cobre observação HTTP e descoberta de rotas; uma campanha aprovada acrescenta portas, reflexo e Nuclei HTTP no container isolado. Ele não executa comandos livres nem provas de exploração genéricas.
 - **Descoberta web limitada.** Missões leem links do mesmo host em páginas HTML e guardam só os nomes dos parâmetros de consulta. Não enviam formulários, seguem redirecionamentos ou executam JavaScript.
-- **Ferramentas externas não são disparadas pela interface.** Elas rodam pelo terminal, na rede isolada, e o resultado é importado.
+- **Nuclei automático exige instalação local.** O executor usa Docker Compose no computador hospedeiro, proxy em execução e modelos já presentes em `entrada/modelos`. A instalação da plataforma dentro do container não tem acesso ao Docker do hospedeiro. As demais ferramentas externas continuam sendo rodadas pelo terminal e importadas.
 - **Nmap não usa proxy HTTP.** Por isso não roda na rede isolada. Rodado por fora, o escopo só é conferido na importação.
 - **O proxy vê o destino, não o conteúdo HTTPS.** Ele decide por host, IP e porta. Método e caminho dentro do TLS não são filtrados.
 - **Sem TLS próprio.** A interface abre só nesta máquina. Para acesso pela rede, coloque um proxy reverso com TLS na frente e ligue `CHIMERA_HTTPS`.

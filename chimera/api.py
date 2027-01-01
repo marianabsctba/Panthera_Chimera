@@ -131,7 +131,7 @@ class Decidir(M):
 
 
 class Campanha(M):
-    acoes: list[Literal["http.reflexo", "rede.portas"]]
+    acoes: list[Literal["http.reflexo", "rede.portas", "tool.nuclei", "proxy.sessao"]]
     minutos: int = 60
     limite: int = 50
 
@@ -489,6 +489,8 @@ def criar_app(cfg: Config | None = None, nucleo: Nucleo | None = None, trabalhad
     @app.post("/api/projetos/{pid}/aprovacoes")
     def pedir(pid: str, d: Pedir, u: Annotated[dict, no_projeto("executar")]):
         from .verificacoes import VERIFICACOES, validar
+        if d.acao not in VERIFICACOES and d.acao != "proxy.sessao":
+            raise ValueError("Esta ação não admite pedido individual.")
         if d.acao in VERIFICACOES:
             validar(d.acao, d.parametros)
         return {"id": n.guardian.pedir(pid, d.acao, d.parametros, d.justificativa, u["login"])}
@@ -765,7 +767,7 @@ def criar_app(cfg: Config | None = None, nucleo: Nucleo | None = None, trabalhad
 
     @app.get("/api/opcoes")
     def opcoes(u: Annotated[dict, Ler]):
-        return {"ferramentas": sorted(ADAPTADORES), "acoes": ACOES}
+        return {"ferramentas": sorted(ADAPTADORES), "acoes": {k: v for k, v in ACOES.items() if k != "tool.nuclei"}}
 
     @app.api_route("/api/{resto:path}", methods=["GET", "POST", "PATCH", "DELETE"])
     def nada(resto: str):

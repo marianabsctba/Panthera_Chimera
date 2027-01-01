@@ -1,10 +1,12 @@
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import preparar
 from chimera import verificacoes
 from chimera.db import Banco
+from chimera.ferramentas_exec import NucleiRunner
 from chimera.guardian import Bloqueado
 
 
@@ -92,7 +94,7 @@ def test_banco_v1_migra_campanhas_e_missoes(n):
     atualizado = Banco(n.cfg.banco)
     assert atualizado.valor("SELECT count(*) FROM campanhas") == 0
     assert atualizado.valor("SELECT count(*) FROM missoes") == 0
-    assert atualizado.valor("PRAGMA user_version") == 3
+    assert atualizado.valor("PRAGMA user_version") == 4
     atualizado.fechar()
 
 
@@ -103,7 +105,20 @@ def test_banco_v2_migra_missoes(n):
         c.execute("PRAGMA user_version=2")
     atualizado = Banco(n.cfg.banco)
     assert atualizado.valor("SELECT count(*) FROM missoes") == 0
-    assert atualizado.valor("PRAGMA user_version") == 3
+    assert atualizado.valor("PRAGMA user_version") == 4
+    atualizado.fechar()
+
+
+def test_banco_v3_migra_tokens(n):
+    n.banco.fechar()
+    with sqlite3.connect(n.cfg.banco) as c:
+        c.execute("DROP TABLE tokens_saida")
+        c.execute("CREATE TABLE tokens_saida(id TEXT PRIMARY KEY, projeto TEXT NOT NULL REFERENCES projetos(id), usuario TEXT NOT NULL, aprovacao TEXT NOT NULL REFERENCES aprovacoes(id), expira REAL NOT NULL)")
+        c.execute("PRAGMA user_version=3")
+    atualizado = Banco(n.cfg.banco)
+    cols = {r["name"] for r in atualizado.todos("PRAGMA table_info(tokens_saida)")}
+    assert "campanha" in cols
+    assert atualizado.valor("PRAGMA user_version") == 4
     atualizado.fechar()
 
 
@@ -158,4 +173,69 @@ def test_descoberta_web_mantem_host_e_remove_valores_da_query(n, admin, monkeypa
     r = verificacoes.descobrir(n.guardian, pid, {"url": "http://app.exemplo.com/"}, "mari")
     assert r["links"] == ["http://app.exemplo.com/busca?q=&id="]
     assert len(r["ativos"]) == 1
+
+
+def test_runner_nuclei_usa_comando_fixo_e_rede_isolada(tmp_path, monkeypatch):
+    (tmp_path / "compose.yml").write_text("services: {}")
+    (tmp_path / "entrada" / "modelos").mkdir(parents=True)
+    monkeypatch.delenv("CHIMERA_ENTRADA", raising=False)
+    chamadas = []
+
+    def executar(comando, **kw):
+        chamadas.append((comando, kw["env"]["CHIMERA_TOKEN"]))
+        if "run" in comando:
+            kw["stdout"].write(b'{"template-id":"t","info":{"name":"Teste","severity":"low"},"host":"http://app.exemplo.com/"}\n')
+        return SimpleNamespace(returncode=0)
+
+    resultado = NucleiRunner(executar=executar, raiz=tmp_path, dados=tmp_path / "dados").rodar("http://app.exemplo.com/", "segredo")
+    assert b'"template-id":"t"' in resultado
+    assert len(chamadas) == 2 and chamadas[1][1] == "segredo"
+    assert "segredo" not in chamadas[1][0]
+    assert ["-pt", "http"] == chamadas[1][0][chamadas[1][0].index("-pt"):chamadas[1][0].index("-pt") + 2]
+
+
+def test_nuclei_importa_e_revoga_token_ao_terminar(n, admin, monkeypatch):
+    pid = preparar(n, admin)
+    campanha = n.guardian.criar_campanha(pid, ["tool.nuclei", "proxy.sessao"], 30, 4, admin)
+    tokens = []
+
+    def rodar(url, token):
+        assert n.guardian.token_valido(token)
+        tokens.append(token)
+        return b'{"template-id":"teste","info":{"name":"Teste","severity":"medium"},"host":"https://app.exemplo.com/"}\n'
+
+    monkeypatch.setattr(n.runner_nuclei, "rodar", rodar)
+    r = n.executar_nuclei(pid, "https://app.exemplo.com/", campanha, "mari")
+    n.fila.drenar()
+    assert r["achados"] == 1
+    assert n.banco.valor("SELECT count(*) FROM achados WHERE projeto=?", pid) == 1
+    assert n.guardian.token_valido(tokens[0]) is None
+
+
+def test_revogar_campanha_invalida_token_de_proxy(n, admin):
+    pid = preparar(n, admin)
+    campanha = n.guardian.criar_campanha(pid, ["proxy.sessao"], 30, 2, admin)
+    token = n.guardian.emitir_token(pid, {"ferramenta": "nuclei", "minutos": "5"}, campanha, "mari")["token"]
+    assert n.guardian.token_valido(token)
+    n.guardian.revogar_campanha(pid, campanha, admin)
+    assert n.guardian.token_valido(token) is None
+
+
+def test_missao_aciona_nuclei_com_campanha(n, admin, monkeypatch):
+    pid = preparar(n, admin)
+    n.grafo.no(pid, "servico", "app.exemplo.com:443", servico="https")
+    campanha = n.guardian.criar_campanha(pid, ["tool.nuclei", "proxy.sessao"], 30, 10, admin)
+    monkeypatch.setitem(verificacoes.VERIFICACOES, "http.observar", (lambda *args: {"ativos": [], "achados": [], "resposta": {}}, {"url"}))
+    chamadas = []
+
+    def rodar(url, token):
+        chamadas.append(url)
+        return b'{"template-id":"teste","info":{"name":"Teste","severity":"medium"},"host":"https://app.exemplo.com/"}\n'
+
+    monkeypatch.setattr(n.runner_nuclei, "rodar", rodar)
+    mid = n.iniciar_missao(pid, "Verificar os riscos do serviço web autorizado", campanha, 5, "mari")["id"]
+    n.fila.drenar()
+    assert chamadas == ["https://app.exemplo.com:443/"]
+    assert n.banco.valor("SELECT count(*) FROM tarefas WHERE projeto=? AND agente='nuclei'", pid) == 1
+    assert n.banco.valor("SELECT count(*) FROM evidencias WHERE projeto=? AND json_extract(meta,'$.missao')=?", pid, mid) >= 1
 

@@ -34,6 +34,8 @@ Com o Chimera em container e o Ollama na máquina, o endereço é `http://host.d
 
 ## Ferramentas externas
 
+Na instalação local, uma missão pode disparar Nuclei automaticamente: instale Docker Compose, execute `docker compose build app`, coloque os modelos em `entrada/modelos`, crie uma campanha com Nuclei permitido e inicie a missão em **Agentes**. O executor inicia o proxy no Docker usando a mesma pasta de dados da instalação local. Não rode o `app` do Docker ao mesmo tempo que o aplicativo local. O Nuclei roda só modelos HTTP, com concorrência 1, até três requisições por segundo e prazo de 120 segundos. O proxy confere cada destino. A campanha precisa estar ativa; revogá-la invalida também o token do proxy. A saída JSONL entra como evidência cifrada. Se executar a plataforma dentro de um container, use a forma manual abaixo.
+
 Aceitas na importação: Nmap (XML), Nuclei (JSONL), ZAP (JSON), Semgrep (JSON), Trivy (JSON), Gitleaks (JSON), testssl (JSON), TShark (JSON), OpenAPI (JSON). A base de CVE aceita o JSON da NVD 2.0 e o catálogo KEV da CISA.
 
 Para rodar uma ferramenta com saída controlada:

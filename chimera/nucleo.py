@@ -2,6 +2,8 @@
 import json
 import secrets
 import time
+import hashlib
+from urllib.parse import urlsplit
 
 from . import provedores, verificacoes
 from .achados import Achados
@@ -10,6 +12,7 @@ from .agentes import AGENTES
 from .config import Config
 from .db import Banco, agora, js, novo_id
 from .evidencias import Cofre
+from .ferramentas_exec import NucleiRunner
 from .fila import Fila
 from .governor import Governor
 from .grafo import Grafo
@@ -29,6 +32,7 @@ class Nucleo:
         self.achados = Achados(self.banco, self.auditoria)
         self.governor = Governor(self.banco, cfg.chave_mestra, **({"chamar": chamar} if chamar else {}))
         self.fila = Fila(self.banco, self.auditoria, AGENTES, self)
+        self.runner_nuclei = NucleiRunner(dados=cfg.dados)
         self.codigo_inicial = None if self.banco.valor("SELECT 1 FROM usuarios LIMIT 1") else secrets.token_urlsafe(12)
 
     # Cadastros
@@ -60,9 +64,9 @@ class Nucleo:
         return eid
 
     # Evidências
-    def importar(self, projeto: str, ferramenta: str, dado: bytes, nome: str, ator: str) -> dict:
+    def importar(self, projeto: str, ferramenta: str, dado: bytes, nome: str, ator: str, meta_extra: dict | None = None) -> dict:
         interpretar(ferramenta, dado)  # formato errado é recusado antes de ocupar o cofre
-        ev = self.cofre.guardar(projeto, dado, nome, ferramenta, "ferramenta:" + ferramenta, ator, {"ferramenta": ferramenta})
+        ev = self.cofre.guardar(projeto, dado, nome, ferramenta, "ferramenta:" + ferramenta, ator, {"ferramenta": ferramenta, **(meta_extra or {})})
         # A fila é idempotente: reimportar o mesmo arquivo não refaz o trabalho.
         t = self.fila.enfileirar(projeto, "evidence", {"evidencia": ev["id"]})
         return {"evidencia": ev["id"], "repetida": ev["repetida"], "tarefa": t}
@@ -101,6 +105,28 @@ class Nucleo:
             if not self.banco.exec("UPDATE missoes SET estado='parada',atualizado=? WHERE id=? AND projeto=? AND estado='ativa'", agora(), missao, projeto):
                 raise Bloqueado("Missão inexistente ou já encerrada.")
             self.auditoria.registrar(ator, "missao.parada", {"id": missao}, projeto)
+
+    def executar_nuclei(self, projeto: str, url: str, campanha: str, ator: str, missao: str | None = None) -> dict:
+        u = urlsplit(url)
+        if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password or len(url) > 2000:
+            raise ValueError("Informe uma URL HTTP ou HTTPS válida.")
+        porta = u.port or (443 if u.scheme == "https" else 80)
+        d = self.guardian.decidir(projeto, "tool.nuclei", u.hostname, porta, ator)
+        if not d.permitido:
+            raise Bloqueado(d.motivo)
+        self.guardian.consumir(projeto, "tool.nuclei", {"url": url}, campanha, ator)
+        sessao = self.guardian.emitir_token(projeto, {"minutos": "3", "ferramenta": "nuclei"}, campanha, ator)
+        token = sessao["token"]
+        self.auditoria.registrar(ator, "nuclei.iniciado", {"url": url}, projeto)
+        try:
+            bruto = self.runner_nuclei.rodar(url, token)
+            achados = len(interpretar("nuclei", bruto).achados)
+            ev = self.importar(projeto, "nuclei", bruto, "nuclei.jsonl", ator,
+                               {"autonomo": bool(missao), "operador": ator if missao else None, "campanha": campanha, "missao": missao})
+            self.auditoria.registrar(ator, "nuclei.concluido", {"url": url, "evidencia": ev["evidencia"], "achados": achados}, projeto)
+            return {"evidencia": ev["evidencia"], "achados": achados, "repetida": ev["repetida"]}
+        finally:
+            self.banco.exec("DELETE FROM tokens_saida WHERE id=?", hashlib.sha256(token.encode()).hexdigest())
 
     def retestar(self, projeto: str, achado: str, ator: str, evidencia: str | None = None, aprovacao: str | None = None) -> dict:
         """Sem evidência informada, repete a verificação nativa que gerou o achado."""
