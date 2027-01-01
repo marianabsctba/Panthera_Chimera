@@ -118,6 +118,10 @@ class Contexto:
     def por_regra(self):
         self._s.governor.evitada(self.projeto, self.contrato.nome, self.tarefa["id"])
 
+    def verificar(self, acao, parametros, ator):
+        self._exigir("verificar")
+        return self._s.verificar(self.projeto, acao, parametros, ator, autonomo=True)
+
 
 class Agente:
     def __init__(self, contrato: Contrato, funcao):
@@ -189,7 +193,7 @@ def _evidence(ctx, e):
     return {"achados": len(r.achados) - fora, "novos": novos, "fora_do_escopo": fora}, [("asset", e)]
 
 
-@agente("asset", "Organiza o inventário e a superfície autorizada no grafo.", {"ler", "evidencia", "grafo"}, {"analysis"}, EVIDENCIA,
+@agente("asset", "Organiza o inventário e a superfície autorizada no grafo.", {"ler", "evidencia", "grafo"}, {"analysis", "planner"}, EVIDENCIA,
         obj(ativos={"type": "integer"}, fora_do_escopo={"type": "integer"}), "Todo ativo em escopo virou nó com origem e evidência.")
 def _asset(ctx, e):
     ev, ferramenta, r = _interpretar(ctx, e["evidencia"])
@@ -215,7 +219,11 @@ def _asset(ctx, e):
                 w = g.no(p, "api" if a.rotas else "aplicacao", a.url, rotas=a.rotas[:500])
                 g.ligar(p, s, w, "publica", ferramenta, 0.95, ev["id"])
     ctx.por_regra()
-    return {"ativos": n, "fora_do_escopo": fora}, [("analysis", e)]
+    eventos = [("analysis", e)]
+    meta = json.loads(ev["meta"])
+    if meta.get("autonomo") and meta.get("operador"):
+        eventos.append(("planner", {"revisao": ev["id"], "autonomo": True, "usuario": meta["operador"]}))
+    return {"ativos": n, "fora_do_escopo": fora}, eventos
 
 
 @agente("analysis", "Correlaciona fontes, consulta a base local de CVE e calcula a prioridade.", {"ler", "grafo", "anotar"}, {"webapi", "threat", "critic", "remediation"}, EVIDENCIA,
@@ -445,9 +453,16 @@ def _remediation(ctx, _):
 PLANO_IA = obj(hipoteses=lista(obj(ativo={"type": "string", "maxLength": 200}, hipotese=TEXTO), 6))
 
 
-@agente("planner", "Mede a cobertura por ativo e propõe os próximos testes.", {"ler", "ia"}, set(), REVISAO,
+PLANEJAR = {"type": "object", "properties": {"revisao": {"type": "string", "maxLength": 64},
+            "autonomo": {"type": "boolean"}, "usuario": {"type": "string", "maxLength": 100}},
+            "required": ["revisao"], "additionalProperties": False}
+SONDA = obj(acao={"enum": ["http.observar"]}, parametros=obj(url={"type": "string", "maxLength": 2000}),
+            usuario={"type": "string", "maxLength": 100})
+
+
+@agente("planner", "Mede a cobertura por ativo e propõe os próximos testes.", {"ler", "ia"}, {"sonda"}, PLANEJAR,
         obj(passos={"type": "array"}, hipoteses={"type": "array"}, cobertura=LIVRE, ia={"type": "boolean"}), "Cada ativo autorizado tem a cobertura medida e os testes que faltam.", orcamento=20_000, nivel=2)
-def _planner(ctx, _):
+def _planner(ctx, pedido):
     b, p = ctx.banco, ctx.projeto
     feitos: dict[str, set] = {}
     for r in b.todos("SELECT n.chave,a.origem FROM arestas a JOIN nos n ON n.id=a.de WHERE a.projeto=? AND n.tipo IN('ip','dominio','servico')", p):
@@ -476,7 +491,37 @@ def _planner(ctx, _):
                       [f"{s['chave']} {' '.join(str(json.loads(s['props']).get(k, '')) for k in ('servico', 'produto', 'versao'))}" for s in servicos[:60]], PLANO_IA)
     hip = [h for h in (resp or {"hipoteses": []})["hipoteses"] if h["ativo"] in conhecidos]
     cobertos = len(conhecidos - {x["ativo"] for x in passos})
-    return {"passos": passos[:200], "hipoteses": hip, "cobertura": {"servicos": len(conhecidos), "cobertos": cobertos}, "ia": resp is not None}, []
+    eventos = []
+    if pedido.get("autonomo"):
+        if not pedido.get("usuario"):
+            raise ValueError("A execução autônoma precisa identificar o operador.")
+        urls = []
+        # Apenas hosts explícitos podem iniciar sem inventário importado.
+        for r in b.todos("SELECT valor FROM escopo WHERE projeto=? AND efeito='incluir' AND tipo='host' ORDER BY valor LIMIT 20", p):
+            urls.extend((f"http://{r['valor']}:80/", f"https://{r['valor']}:443/"))
+        for s in servicos:
+            props = json.loads(s["props"])
+            host, porta = s["chave"].rsplit(":", 1)
+            servico = str(props.get("servico", "")).lower()
+            if servico not in ("http", "https") and porta not in ("80", "443", "8080", "8443"):
+                continue
+            esquema = "https" if servico == "https" or porta in ("443", "8443") else "http"
+            urls.append(f"{esquema}://{host}:{porta}/")
+        for url in dict.fromkeys(urls):
+            # Uma observação por URL. A fila deduplica o mesmo trabalho entre sessões.
+            eventos.append(("sonda", {"acao": "http.observar", "parametros": {"url": url}, "usuario": pedido["usuario"]}))
+            if len(eventos) >= 40:
+                break
+    return {"passos": passos[:200], "hipoteses": hip, "cobertura": {"servicos": len(conhecidos), "cobertos": cobertos}, "ia": resp is not None}, eventos
+
+
+@agente("sonda", "Observa serviços web conhecidos e guarda a resposta como evidência.", {"ler", "verificar"}, set(), SONDA,
+        obj(evidencia=ID, achados={"type": "integer"}, ativos={"type": "integer"}),
+        "A observação foi registrada no cofre; o Guardian conferiu cada conexão.", limite_s=90)
+def _sonda(ctx, entrada):
+    ctx.conferir()
+    resultado = ctx.verificar(entrada["acao"], entrada["parametros"], entrada["usuario"])
+    return {"evidencia": resultado["evidencia"], "achados": resultado["achados"], "ativos": resultado["ativos"]}, []
 
 
 RESUMO_IA = obj(resumo={"type": "string", "maxLength": 1500})
@@ -527,3 +572,4 @@ def _retest(ctx, e):
 
 
 __all__ = ["AGENTES", "Bloqueado", "publico", "verificacoes"]
+
