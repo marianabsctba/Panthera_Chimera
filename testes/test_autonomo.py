@@ -235,7 +235,20 @@ def test_missao_aciona_nuclei_com_campanha(n, admin, monkeypatch):
     monkeypatch.setattr(n.runner_nuclei, "rodar", rodar)
     mid = n.iniciar_missao(pid, "Verificar os riscos do serviço web autorizado", campanha, 5, "mari")["id"]
     n.fila.drenar()
-    assert chamadas == ["https://app.exemplo.com:443/"]
+    assert chamadas == ["https://app.exemplo.com:443/"] * 2
     assert n.banco.valor("SELECT count(*) FROM tarefas WHERE projeto=? AND agente='nuclei'", pid) == 1
     assert n.banco.valor("SELECT count(*) FROM evidencias WHERE projeto=? AND json_extract(meta,'$.missao')=?", pid, mid) >= 1
+    assert n.banco.valor("SELECT resultado FROM retestes WHERE projeto=? ORDER BY criado DESC LIMIT 1", pid) == "persiste"
+
+
+def test_confirmacao_nuclei_registra_achado_nao_reproduzido(n, admin, monkeypatch):
+    pid = preparar(n, admin)
+    n.grafo.no(pid, "servico", "app.exemplo.com:443", servico="https")
+    campanha = n.guardian.criar_campanha(pid, ["tool.nuclei", "proxy.sessao"], 30, 10, admin)
+    monkeypatch.setitem(verificacoes.VERIFICACOES, "http.observar", (lambda *args: {"ativos": [], "achados": [], "resposta": {}}, {"url"}))
+    saidas = iter([b'{"template-id":"teste","info":{"name":"Teste","severity":"medium"},"host":"https://app.exemplo.com/"}\n', b""])
+    monkeypatch.setattr(n.runner_nuclei, "rodar", lambda url, token: next(saidas))
+    n.iniciar_missao(pid, "Verificar os riscos do serviço web autorizado", campanha, 5, "mari")
+    n.fila.drenar()
+    assert n.banco.valor("SELECT resultado FROM retestes WHERE projeto=? ORDER BY criado DESC LIMIT 1", pid) == "nao_reproduzido"
 

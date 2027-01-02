@@ -64,9 +64,11 @@ class Nucleo:
         return eid
 
     # Evidências
-    def importar(self, projeto: str, ferramenta: str, dado: bytes, nome: str, ator: str, meta_extra: dict | None = None) -> dict:
+    def importar(self, projeto: str, ferramenta: str, dado: bytes, nome: str, ator: str, meta_extra: dict | None = None,
+                serie: str | None = None) -> dict:
         interpretar(ferramenta, dado)  # formato errado é recusado antes de ocupar o cofre
-        ev = self.cofre.guardar(projeto, dado, nome, ferramenta, "ferramenta:" + ferramenta, ator, {"ferramenta": ferramenta, **(meta_extra or {})})
+        ev = self.cofre.guardar(projeto, dado, nome, ferramenta, "ferramenta:" + ferramenta, ator,
+                               {"ferramenta": ferramenta, **(meta_extra or {})}, serie=serie)
         # A fila é idempotente: reimportar o mesmo arquivo não refaz o trabalho.
         t = self.fila.enfileirar(projeto, "evidence", {"evidencia": ev["id"]})
         return {"evidencia": ev["id"], "repetida": ev["repetida"], "tarefa": t}
@@ -106,7 +108,8 @@ class Nucleo:
                 raise Bloqueado("Missão inexistente ou já encerrada.")
             self.auditoria.registrar(ator, "missao.parada", {"id": missao}, projeto)
 
-    def executar_nuclei(self, projeto: str, url: str, campanha: str, ator: str, missao: str | None = None) -> dict:
+    def executar_nuclei(self, projeto: str, url: str, campanha: str, ator: str, missao: str | None = None,
+                       confirmacao: str | None = None) -> dict:
         u = urlsplit(url)
         if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password or len(url) > 2000:
             raise ValueError("Informe uma URL HTTP ou HTTPS válida.")
@@ -122,7 +125,8 @@ class Nucleo:
             bruto = self.runner_nuclei.rodar(url, token)
             achados = len(interpretar("nuclei", bruto).achados)
             ev = self.importar(projeto, "nuclei", bruto, "nuclei.jsonl", ator,
-                               {"autonomo": bool(missao), "operador": ator if missao else None, "campanha": campanha, "missao": missao})
+                               {"autonomo": bool(missao), "operador": ator if missao else None, "campanha": campanha,
+                                "missao": missao, "url": url, "confirmacao": bool(confirmacao)}, serie=confirmacao)
             self.auditoria.registrar(ator, "nuclei.concluido", {"url": url, "evidencia": ev["evidencia"], "achados": achados}, projeto)
             return {"evidencia": ev["evidencia"], "achados": achados, "repetida": ev["repetida"]}
         finally:

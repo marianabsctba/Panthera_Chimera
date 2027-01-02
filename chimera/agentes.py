@@ -128,10 +128,10 @@ class Contexto:
         self._reservar_missao(missao)
         return self._s.verificar(self.projeto, acao, parametros, ator, autonomo=True, campanha=campanha, missao=missao)
 
-    def ferramenta_nuclei(self, url, campanha, ator, missao=None):
+    def ferramenta_nuclei(self, url, campanha, ator, missao=None, confirmacao=None):
         self._exigir("ferramenta")
         self._reservar_missao(missao)
-        return self._s.executar_nuclei(self.projeto, url, campanha, ator, missao)
+        return self._s.executar_nuclei(self.projeto, url, campanha, ator, missao, confirmacao)
 
     def _reservar_missao(self, missao):
         if missao:
@@ -190,10 +190,10 @@ def _revisao(ctx) -> str:
     return hashlib.sha256(js(linhas).encode()).hexdigest()
 
 
-@agente("evidence", "Normaliza a saída das ferramentas e liga cada achado à evidência.", {"ler", "evidencia", "achados"}, {"asset"}, EVIDENCIA,
+@agente("evidence", "Normaliza a saída das ferramentas e liga cada achado à evidência.", {"ler", "evidencia", "achados"}, {"asset", "confirm_nuclei"}, EVIDENCIA,
         obj(achados={"type": "integer"}, novos={"type": "integer"}, fora_do_escopo={"type": "integer"}), "Todo item do arquivo foi registrado ou contado como fora do escopo.")
 def _evidence(ctx, e):
-    _, ferramenta, r = _interpretar(ctx, e["evidencia"])
+    ev, ferramenta, r = _interpretar(ctx, e["evidencia"])
     feito = ctx.checkpoint().get("feito", 0)
     novos = ctx.checkpoint().get("novos", 0)
     fora = 0
@@ -208,7 +208,14 @@ def _evidence(ctx, e):
         if i % 200 == 199:
             ctx.checkpoint({"feito": i + 1, "novos": novos})
     ctx.por_regra()
-    return {"achados": len(r.achados) - fora, "novos": novos, "fora_do_escopo": fora}, [("asset", e)]
+    eventos = [("asset", e)]
+    meta = json.loads(ev["meta"])
+    if ferramenta == "nuclei" and meta.get("missao") and not meta.get("confirmacao"):
+        ids = [a["achado"] for a in ctx.banco.todos("SELECT achado FROM achado_evidencia WHERE evidencia=? LIMIT 20", ev["id"])]
+        if ids and ctx.banco.valor("SELECT 1 FROM missoes WHERE id=? AND projeto=? AND estado='ativa' AND usadas<limite", meta["missao"], ctx.projeto):
+            eventos.append(("confirm_nuclei", {"origem": ev["id"], "achados": ids, "url": meta["url"],
+                                              "usuario": meta["operador"], "campanha": meta["campanha"], "missao": meta["missao"]}))
+    return {"achados": len(r.achados) - fora, "novos": novos, "fora_do_escopo": fora}, eventos
 
 
 @agente("asset", "Organiza o inventário e a superfície autorizada no grafo.", {"ler", "evidencia", "grafo"}, {"analysis", "planner"}, EVIDENCIA,
@@ -491,6 +498,11 @@ NUCLEI_ENTRADA = {"type": "object", "properties": {"acao": {"const": "tool.nucle
 NUCLEI_SAIDA = {"type": "object", "properties": {"evidencia": {"anyOf": [ID, {"type": "null"}]},
                 "achados": {"type": "integer"}, "repetida": {"type": "boolean"}, "erro": {"type": "string", "maxLength": 300}},
                 "required": ["evidencia", "achados"], "additionalProperties": False}
+CONFIRM_NUCLEI = obj(origem=ID, achados=lista(ID, 20), url={"type": "string", "maxLength": 2000},
+                     usuario={"type": "string"}, campanha=ID, missao=ID)
+CONFIRM_SAIDA = {"type": "object", "properties": {"evidencia": {"anyOf": [ID, {"type": "null"}]},
+                "retestes": {"type": "integer"}, "erro": {"type": "string", "maxLength": 300}},
+                "required": ["evidencia", "retestes"], "additionalProperties": False}
 
 
 @agente("planner", "Mede a cobertura por ativo e propõe os próximos testes.", {"ler", "ia", "auditar"}, {"sonda", "nuclei"}, PLANEJAR,
@@ -613,8 +625,11 @@ def _planner(ctx, pedido):
             if escolha:
                 ordem = list(dict.fromkeys(c for c in escolha["prioridades"] if c in codigos))
                 eventos = [codigos[c] for c in ordem] + [e for c, e in codigos.items() if c not in ordem]
-        pendentes = b.valor("SELECT count(*) FROM tarefas WHERE projeto=? AND agente IN('sonda','nuclei') AND situacao IN('fila','rodando') AND entrada LIKE ?",
+        pendentes = b.valor("SELECT count(*) FROM tarefas WHERE projeto=? AND agente IN('sonda','nuclei','confirm_nuclei') AND situacao IN('fila','rodando') AND entrada LIKE ?",
                            p, f'%"missao":"{missao["id"]}"%')
+        pendentes += b.valor("SELECT count(*) FROM tarefas t JOIN evidencias e ON e.id=json_extract(t.entrada,'$.evidencia') "
+                             "WHERE t.projeto=? AND t.agente IN('evidence','asset') AND t.situacao IN('fila','rodando') "
+                             "AND json_extract(e.meta,'$.missao')=?", p, missao["id"])
         if not eventos and not pendentes:
             with b.tx():
                 b.exec("UPDATE missoes SET estado='concluida',atualizado=? WHERE id=? AND estado='ativa'", agora(), missao["id"])
@@ -654,6 +669,21 @@ def _nuclei(ctx, entrada):
     return resultado, []
 
 
+@agente("confirm_nuclei", "Repete o exame para registrar se os achados reaparecem.", {"ler", "ferramenta"}, {"retest", "planner"},
+        CONFIRM_NUCLEI, CONFIRM_SAIDA, "Uma segunda evidência e retestes foram registrados.", limite_s=180)
+def _confirm_nuclei(ctx, entrada):
+    try:
+        resultado = ctx.ferramenta_nuclei(entrada["url"], entrada["campanha"], entrada["usuario"], entrada["missao"], entrada["origem"])
+    except (Parada, Bloqueado, OSError, ValueError, RuntimeError, Invalido) as exc:
+        proximo = {"revisao": ctx.tarefa["id"], "autonomo": True, "usuario": entrada["usuario"],
+                   "campanha": entrada["campanha"], "missao": entrada["missao"]}
+        return {"evidencia": None, "retestes": 0, "erro": str(exc).splitlines()[0][:300]}, [("planner", proximo)]
+    eventos = [("retest", {"achado": aid, "evidencia": resultado["evidencia"], "usuario": entrada["usuario"]}) for aid in entrada["achados"]]
+    eventos.append(("planner", {"revisao": ctx.tarefa["id"], "autonomo": True, "usuario": entrada["usuario"],
+                                "campanha": entrada["campanha"], "missao": entrada["missao"]}))
+    return {"evidencia": resultado["evidencia"], "retestes": len(entrada["achados"])}, eventos
+
+
 RESUMO_IA = obj(resumo={"type": "string", "maxLength": 1500})
 
 
@@ -683,15 +713,24 @@ def _retest(ctx, e):
     if not a:
         raise KeyError("Achado inexistente neste projeto.")
     ev, ferramenta, r = _interpretar(ctx, e["evidencia"])
-    original = ctx.banco.valor("SELECT max(e.criado) FROM achado_evidencia ae JOIN evidencias e ON e.id=ae.evidencia WHERE ae.achado=? AND e.id<>?", a["id"], ev["id"]) or ""
+    original = ctx.banco.valor("SELECT max(e.rowid) FROM achado_evidencia ae JOIN evidencias e ON e.id=ae.evidencia WHERE ae.achado=? AND e.id<>?", a["id"], ev["id"]) or 0
+    nova_posicao = ctx.banco.valor("SELECT rowid FROM evidencias WHERE id=?", ev["id"])
     if any(impressao(x) == a["impressao"] for x in r.achados):
         res, det = "persiste", "O mesmo achado aparece na evidência nova."
     elif ferramenta not in json.loads(a["fontes"]):
         res, det = "inconclusivo", "A evidência nova veio de outra ferramenta."
-    elif ev["criado"] <= original:
+    elif nova_posicao <= original:
         res, det = "inconclusivo", "A evidência escolhida não é mais nova que a original."
     elif ferramenta == "chimera" and json.loads(ev["meta"]).get("achado") == a["id"]:
         res, det = "nao_reproduzido", "A mesma verificação foi repetida e o achado não apareceu."
+    elif ferramenta == "nuclei" and json.loads(ev["meta"]).get("confirmacao"):
+        from urllib.parse import urlsplit
+        u = urlsplit(json.loads(ev["meta"]).get("url") or "")
+        ativo = f"{u.hostname}:{u.port or (443 if u.scheme == 'https' else 80)}" if u.hostname else ""
+        if ativo == a["ativo"]:
+            res, det = "nao_reproduzido", "O Nuclei examinou o mesmo alvo novamente e não encontrou este achado."
+        else:
+            res, det = "inconclusivo", "A segunda execução examinou outro alvo."
     elif any(f"{x.host}:{x.porta}" == a["ativo"] or x.host == a["ativo"] for x in r.ativos) or any(ativo_de(x) == a["ativo"] for x in r.achados):
         res, det = "nao_reproduzido", "O ativo foi examinado pela mesma ferramenta e o achado não apareceu."
     else:
